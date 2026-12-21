@@ -1,0 +1,7 @@
+# Prompt cài đặt cho AI (Windows / Codex)
+
+> Cài AndroidTools và skill android-build cho tài khoản Codex hiện tại trên Windows. Dùng repo https://github.com/sesshomaru996/AndroidTools (private; dùng GitHub đã đăng nhập, không hiển thị token). Nếu đã có checkout ở D:\WorkingSpace\AndroidTools thì dùng nó và giữ nguyên thay đổi cục bộ; nếu chưa có thì clone. Đọc README, kiểm tra PowerShell 7, Rust MSVC, C++ Build Tools, JDK và Android SDK. Dùng timeout cho lệnh dài, không tự reset cache, không ghi đè cấu hình MCP khác. Chạy cargo test --release --locked, sau đó pwsh -NoProfile -File .\scripts\package.ps1 -InstallCodex. Xác nhận codex mcp get android_tools trỏ đúng atools.exe với args mcp --stdio, kiểm tra ~/.agents/skills/android-build/SKILL.md và thử MCP initialize, tools/list (9 tools), inspect, doctor và build với plan:true trên một project Android tin cậy được chỉ định. Nếu phiên hiện tại chưa nạp MCP mới thì kiểm tra trực tiếp qua stdio và báo cần mở phiên mới. Không cài APK, publish hay thay đổi signing. Báo kết quả thực tế, lỗi và phần chưa xác minh.
+
+## Prompt dùng sau khi cài
+
+> Dùng $android-build và MCP android_tools cho D:\WorkingSpace\SBrowser. Kiểm tra module và ABI, xem plan rồi build APK Release tách theo ABI. Giám sát job, nếu lỗi thì lấy tối đa 5 nhóm lỗi chính kèm file/dòng và đề xuất xử lý. Nếu thành công hãy kiểm tra từng APK, package, version, ABI, chữ ký và SHA-256. Không suy ra đúng release key nếu chưa có fingerprint tham chiếu. Không cài lên thiết bị hay phát hành.
