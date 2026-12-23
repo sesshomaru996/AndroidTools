@@ -49,4 +49,4 @@ format = "aab"
 - Flutter Android wrappers under a pubspec project use Flutter on PATH for APK/appbundle builds, with debug/profile/release, optional flavor and APK split/target-platform selection. Prepare Flutter dependencies first. Gradle-only flags are not forwarded to Flutter builds. Checks still use the Android wrapper.
 - React Native and Capacitor use the existing Gradle project. Install dependencies, generate native sources and run project-specific build/sync steps before packaging; the tool does not refresh web assets.
 - Unity requires an exported Gradle project. Export again after Unity-side changes. Other generated projects need their existing Android wrapper and standard output layout.
-- No automatic device action follows a build. Verify the artifact and use RustAndroidScrcpy separately for authorized installation and runtime checks.
+- No automatic device action follows a build. Verify the artifact and use the integrated device tools in AndroidTools for authorized installation and runtime checks.

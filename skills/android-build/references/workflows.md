@@ -1,6 +1,6 @@
 # Examples (MCP tool and arguments)
 
-Use the actual absolute path in place of D:/src/App.
+Use the actual absolute path in place of D:/src/App. These examples show the unified MCP (`build_logs`); for the legacy build-only MCP use `logs` instead.
 
     inspect {"project":"D:/src/App"}
     inspect {"project":"D:/src/App","deep":true,"offline":true}
@@ -9,10 +9,10 @@ Use the actual absolute path in place of D:/src/App.
     build {"project":"D:/src/App","module":":app","variant":"release","split_abi":true,"plan":true}
     build {"project":"D:/src/App","profile":"distribution","timeout_s":1800,"idle_timeout_s":600}
     job {"job":"ID","action":"wait","timeout_s":30}
-    logs {"job":"ID","detail":"normal","context":3,"limit":5}
-    logs {"job":"ID","since":"previous"}
+    build_logs {"job":"ID","detail":"normal","context":3,"limit":5}
+    build_logs {"job":"ID","since":"previous"}
     dependencies {"project":"D:/src/App","dependency":"okhttp","configuration":"debugRuntimeClasspath"}
-    logs {"job":"ID","detail":"full","task":":app:dependencyInsight","max_bytes":3000}
+    build_logs {"job":"ID","detail":"full","task":":app:dependencyInsight","max_bytes":3000}
     artifact {"action":"verify","path":"D:/out/app.apk","abi":"arm64-v8a","package":"org.example.app"}
     artifact {"action":"diff","path":"D:/out/old.apk","other":"D:/out/new.apk"}
 

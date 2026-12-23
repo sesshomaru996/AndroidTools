@@ -1,6 +1,9 @@
 #requires -Version 7.2
 [CmdletBinding()]
-param([switch]$InstallCodex)
+param(
+    [switch]$InstallCodex,
+    [string]$OutputDirectory = 'dist/AndroidTools'
+)
 $ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath (Split-Path $PSScriptRoot) -StackName AndroidTools
 function Invoke-BoundedTool([string]$File, [string[]]$Arguments, [int]$Seconds) {
@@ -16,18 +19,42 @@ function Invoke-BoundedTool([string]$File, [string[]]$Arguments, [int]$Seconds) 
     if ($process.ExitCode) { throw "$File failed ($($process.ExitCode))" }
 }
 try {
-    Invoke-BoundedTool cargo @('build','--release','--locked') 900
-    $out = Join-Path $PWD 'dist/AndroidTools'
-    New-Item -ItemType Directory -Force $out | Out-Null
-    Copy-Item target/release/atools.exe,README.md,docs,skills -Destination $out -Recurse -Force
-    $exe = Join-Path $out 'atools.exe'
-    Invoke-BoundedTool $exe @('--help') 10
+    Invoke-BoundedTool cargo @('build','--workspace','--release','--locked') 900
+    Invoke-BoundedTool pwsh @('-NoProfile','-File','scrcpy/scripts/build-inspector.ps1') 180
+
+    $zip = 'target/scrcpy.zip'
+    if (!(Test-Path -LiteralPath $zip)) {
+        Invoke-WebRequest 'https://github.com/Genymobile/scrcpy/releases/download/v5.1/scrcpy-win64-v5.1.zip' -OutFile $zip -TimeoutSec 120
+    }
+    if ((Get-FileHash -LiteralPath $zip).Hash -ne 'c605b06a5875f54dcceecc499dcee0eca0e3102ecfacf738660c12dbcbdc78d4') {
+        throw 'Invalid scrcpy 5.1 archive'
+    }
+    Expand-Archive -LiteralPath $zip -DestinationPath target/vendor -Force
+
+    $out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
+    $tools = Join-Path $out 'tools'
+    $deviceDocs = Join-Path $out 'scrcpy'
+    New-Item -ItemType Directory -Force $out,$tools,$deviceDocs | Out-Null
+    Copy-Item target/release/AndroidTools.exe,target/release/atools.exe,target/release/ras.exe,README.md,docs,skills -Destination $out -Recurse -Force
+    Copy-Item scrcpy/README.md,scrcpy/docs,scrcpy/skills -Destination $deviceDocs -Recurse -Force
+    Copy-Item target/vendor/scrcpy-win64-v5.1/* -Include *.dll,*.exe,*.png,LICENSE.txt,scrcpy-server -Destination $tools -Force
+    Copy-Item scrcpy/scripts/webview.mjs,target/ras-inspector.jar -Destination $tools -Force
+    $ffmpeg = (Get-Command ffmpeg.exe -CommandType Application | Select-Object -First 1).Source
+    Copy-Item -LiteralPath $ffmpeg -Destination $tools -Force
+    $license = Join-Path (Split-Path (Split-Path $ffmpeg)) LICENSE
+    if (Test-Path -LiteralPath $license) { Copy-Item -LiteralPath $license -Destination (Join-Path $tools 'FFmpeg-LICENSE.txt') -Force }
+
+    $ras = Join-Path $out 'ras.exe'
+    Invoke-BoundedTool (Join-Path $out 'atools.exe') @('--help') 10
+    Invoke-BoundedTool $ras @('--help') 10
+    Compress-Archive -LiteralPath $out -DestinationPath "$out-win64.zip" -CompressionLevel Fastest -Force
+    Get-FileHash "$out-win64.zip"
+
     if ($InstallCodex) {
         $skills = Join-Path $HOME '.agents/skills'
         New-Item -ItemType Directory -Force $skills | Out-Null
-        Copy-Item skills/android-build -Destination $skills -Recurse -Force
-        $env:ATOOLS_INSTALL_EXE = $exe
-        Invoke-BoundedTool pwsh @('-NoProfile','-Command','codex mcp add android_tools -- $env:ATOOLS_INSTALL_EXE mcp --stdio; exit $LASTEXITCODE') 45
+        Copy-Item skills/android-build,scrcpy/skills/rust-android-scrcpy -Destination $skills -Recurse -Force
+        Invoke-BoundedTool codex @('mcp','add','android_tools_unified','--',$ras,'mcp','--stdio') 45
     }
 } finally {
     Pop-Location -StackName AndroidTools
