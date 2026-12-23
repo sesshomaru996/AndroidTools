@@ -1,4 +1,5 @@
-use eframe::egui::{Context, Modal, Ui, ViewportCommand};
+use crate::theme::{self, icon};
+use eframe::egui::{Context, Modal, RichText, Ui, ViewportCommand};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde::{Deserialize, Serialize};
 use std::sync::{mpsc, Arc};
@@ -20,11 +21,17 @@ pub enum OnClose {
 
 impl OnClose {
     pub fn ui(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
+        ui.vertical(|ui| {
             ui.label("When closing the manager");
-            ui.radio_value(self, Self::Ask, "Ask each time");
-            ui.radio_value(self, Self::Tray, "Minimize to tray");
-            ui.radio_value(self, Self::Exit, "Exit");
+            theme::segmented(
+                ui,
+                self,
+                &[
+                    (Self::Ask, icon::QUESTION, "Ask each time"),
+                    (Self::Tray, icon::TRAY, "Minimize to tray"),
+                    (Self::Exit, icon::SIGN_OUT, "Exit"),
+                ],
+            );
         });
     }
 }
@@ -96,16 +103,10 @@ impl Tray {
             &MenuItem::with_id("restore", "Open AndroidTools", true, None),
             &MenuItem::with_id("exit", "Exit", true, None),
         ])?;
-        let pixels = (0..16 * 16)
-            .flat_map(|i| match (i % 16, i / 16) {
-                (4..=11, 1..=14) if !matches!((i % 16, i / 16), (5..=10, 3..=11) | (7..=8, 13)) => {
-                    [255, 255, 255, 255]
-                }
-                _ => [0, 111, 99, 255],
-            })
-            .collect();
+        let image = image::load_from_memory(include_bytes!("../assets/tray.png"))?.into_rgba8();
+        let (width, height) = image.dimensions();
         Ok(TrayIconBuilder::new()
-            .with_icon(Icon::from_rgba(pixels, 16, 16)?)
+            .with_icon(Icon::from_rgba(image.into_raw(), width, height)?)
             .with_tooltip("AndroidTools")
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
@@ -138,20 +139,29 @@ impl Tray {
             hide = !self.asking;
         }
         if self.asking {
-            let dialog = Modal::new("close-manager".into()).show(ctx, |ui| {
-                ui.heading("Close AndroidTools?");
-                ui.label("Independent mirror windows will stay open.");
-                ui.horizontal(|ui| {
-                    hide = super::primary(ui, "Minimize to tray").clicked();
-                    if ui.button("Exit").clicked() {
-                        self.exiting = true;
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        self.asking = false;
-                    }
+            let frame = crate::pairing_ui::modal_frame(ctx);
+            let dialog = Modal::new("close-manager".into())
+                .frame(frame)
+                .show(ctx, |ui| {
+                    ui.set_width(360.);
+                    let accent = theme::pal(ui).accent;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(icon::SIGN_OUT).size(24.).color(accent));
+                        ui.heading("Close AndroidTools?");
+                    });
+                    theme::muted(ui, "Independent mirror windows will stay open.");
+                    ui.add_space(8.);
+                    ui.horizontal_wrapped(|ui| {
+                        hide = theme::primary(ui, icon::TRAY, "Minimize to tray").clicked();
+                        if theme::danger(ui, icon::SIGN_OUT, "Exit").clicked() {
+                            self.exiting = true;
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+                        if theme::button(ui, "", "Cancel").clicked() {
+                            self.asking = false;
+                        }
+                    });
                 });
-            });
             if dialog.should_close() {
                 self.asking = false;
             }
@@ -178,6 +188,7 @@ fn tray_exit_bypasses_close_prompt() {
     use eframe::egui::{RawInput, ViewportEvent, ViewportId};
 
     let ctx = Context::default();
+    theme::install(&ctx);
     let (tx, actions) = mpsc::channel();
     let mut tray = Tray {
         icon: None,

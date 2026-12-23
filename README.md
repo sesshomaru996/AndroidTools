@@ -76,6 +76,15 @@ agy mcp remove android_tools; agy mcp remove rust_android_scrcpy
 - Build history and device data stay in `%LOCALAPPDATA%\AndroidTools` and `%LOCALAPPDATA%\RustAndroidScrcpy`. Both old and new executables use these directories.
 - Sessions that were already open keep running the old executables until they are closed.
 
+### Desktop app design
+
+Colors, fonts and shared widgets live in `scrcpy/src/theme.rs`; pages use them instead of literals. The theme follows Windows until you choose Light or Dark. `scrcpy/scripts/make-logo.py` draws the logo, tray and executable icons into `scrcpy/assets` (needs Pillow).
+
+Debug builds can picture every page with sample devices, without contacting ADB. Set `ANDROIDTOOLS_DEMO` to an output folder, plus `ANDROIDTOOLS_DEMO_SMALL=1` for the minimum window size, then run `target\debug\AndroidTools.exe`.
+
+![Devices, light theme](docs/images/devices-light.png)
+![Devices, dark theme](docs/images/devices-dark.png)
+
 ### Repackaging an existing installation (read this first, AI agents included)
 
 - Package into the directory the clients are registered with, or they keep running the old build. Read it from `claude mcp get android_tools_unified` or `codex mcp get android_tools_unified`. The script default is `dist/AndroidTools`, so for a registration under `dist/AndroidTools-Unified` run `pwsh -NoProfile -File .\scripts\package.ps1 -OutputDirectory dist/AndroidTools-Unified`.

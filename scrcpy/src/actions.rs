@@ -1,4 +1,5 @@
-use eframe::egui::{self, RichText, ScrollArea, Ui};
+use crate::theme::{self, icon, Tone};
+use eframe::egui::{self, vec2, Align, Button, Label, Layout, RichText, ScrollArea, Ui};
 use std::{
     ffi::OsString,
     path::PathBuf,
@@ -71,26 +72,44 @@ impl Actions {
             self.serial = serials.first().cloned().unwrap_or_default();
         }
 
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Target device").strong());
-            ui.add_enabled_ui(self.pending.is_none(), |ui| {
-                egui::ComboBox::from_id_salt("tools-device")
-                    .selected_text(if self.serial.is_empty() {
-                        "No connected device"
-                    } else {
-                        &self.serial
-                    })
-                    .width(230.0)
-                    .show_ui(ui, |ui| {
-                        for serial in serials {
-                            ui.selectable_value(&mut self.serial, serial.clone(), serial);
-                        }
-                    });
+        theme::panel(ui, |ui| {
+            let p = theme::pal(ui);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(icon::DEVICE_MOBILE)
+                        .size(18.0)
+                        .color(p.accent),
+                );
+                ui.label(theme::strong("Target device", 14.0));
+                ui.add_enabled_ui(self.pending.is_none(), |ui| {
+                    egui::ComboBox::from_id_salt("tools-device")
+                        .selected_text(if self.serial.is_empty() {
+                            "No connected device"
+                        } else {
+                            &self.serial
+                        })
+                        .width(230.0)
+                        .show_ui(ui, |ui| {
+                            for serial in serials {
+                                ui.selectable_value(&mut self.serial, serial.clone(), serial);
+                            }
+                        });
+                });
+                if self.pending.is_some() {
+                    ui.spinner();
+                    theme::muted(ui, &self.running);
+                }
             });
-            if self.pending.is_some() {
-                ui.spinner();
-                ui.label(&self.running);
-            }
+            theme::segmented(
+                ui,
+                &mut self.page,
+                &[
+                    (Page::Files, icon::FOLDERS, "Files"),
+                    (Page::Apps, icon::SQUARES_FOUR, "Apps"),
+                    (Page::Controls, icon::GAME_CONTROLLER, "Controls"),
+                    (Page::Shell, icon::TERMINAL_WINDOW, "Shell"),
+                ],
+            );
         });
 
         if previous_serial != self.serial {
@@ -102,307 +121,385 @@ impl Actions {
             self.output.clear();
         }
 
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.page, Page::Files, "Files");
-            ui.selectable_value(&mut self.page, Page::Apps, "Apps");
-            ui.selectable_value(&mut self.page, Page::Controls, "Controls");
-            ui.selectable_value(&mut self.page, Page::Shell, "Shell");
-        });
-        ui.separator();
-        ui.add_space(8.0);
-
         let ready = self.pending.is_none() && serials.contains(&self.serial);
         if self.serial.is_empty() {
-            ui.label("Connect an ADB device to use these tools.");
-        }
-        ui.add_enabled_ui(ready, |ui| match self.page {
-            Page::Files => self.files_ui(ui),
-            Page::Apps => self.apps_ui(ui, serials),
-            Page::Controls => self.controls_ui(ui, serials),
-            Page::Shell => self.shell_ui(ui),
-        });
-
-        ui.add_space(16.0);
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Output").strong());
-            if ui.small_button("Clear").clicked() {
-                self.output.clear();
-            }
-        });
-        let output = if self.output.is_empty() {
-            "Command results will appear here."
-        } else {
-            &self.output
-        };
-        ScrollArea::vertical()
-            .id_salt("tools-output")
-            .max_height(220.0)
-            .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut &*output)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(4),
+            theme::panel(ui, |ui| {
+                theme::empty(
+                    ui,
+                    icon::DEVICE_MOBILE,
+                    "No connected device",
+                    "Connect an ADB device to use these tools.",
                 );
             });
+        } else {
+            ui.add_enabled_ui(ready, |ui| match self.page {
+                Page::Files => self.files_ui(ui),
+                Page::Apps => self.apps_ui(ui, serials),
+                Page::Controls => self.controls_ui(ui, serials),
+                Page::Shell => self.shell_ui(ui),
+            });
+        }
+
+        self.output_ui(ui);
+    }
+
+    fn output_ui(&mut self, ui: &mut Ui) {
+        theme::panel(ui, |ui| {
+            let p = theme::pal(ui);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icon::TERMINAL).size(18.0).color(p.accent));
+                ui.label(RichText::new("Output").heading());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::icon_button(ui, icon::TRASH, "Clear output").clicked() {
+                        self.output.clear();
+                    }
+                    ui.add_enabled_ui(!self.output.is_empty(), |ui| {
+                        if theme::icon_button(ui, icon::COPY, "Copy output").clicked() {
+                            ui.ctx().copy_text(self.output.clone());
+                        }
+                    });
+                });
+            });
+            let output = if self.output.is_empty() {
+                "Command results will appear here."
+            } else {
+                &self.output
+            };
+            theme::console(ui, "tools-output", output, 220.0);
+        });
     }
 
     fn files_ui(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("Device files").heading());
-        ui.horizontal(|ui| {
-            if ui.button("Up").clicked() {
-                let parent = self
-                    .remote_dir
-                    .trim_end_matches('/')
-                    .rsplit_once('/')
-                    .map_or(
-                        "/",
-                        |(parent, _)| {
-                            if parent.is_empty() {
-                                "/"
-                            } else {
-                                parent
-                            }
-                        },
-                    );
-                self.list_files(ui, parent.to_owned());
-            }
-            let response =
-                ui.add(egui::TextEdit::singleline(&mut self.path_input).desired_width(270.0));
-            if ui.button("Go").clicked()
-                || (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-            {
-                self.list_files(ui, self.path_input.clone());
-            }
-            if ui.button("Refresh").clicked() {
-                self.list_files(ui, self.remote_dir.clone());
-            }
-        });
-        ui.horizontal(|ui| {
-            if ui.button("Upload file…").clicked() {
-                if let Some(path) = rfd::FileDialog::new().pick_file() {
-                    let directory = self.remote_dir.clone();
-                    self.start(ui, "Uploading file…", move |serial| {
-                        let destination = format!("{}/", directory.trim_end_matches('/'));
-                        let message = run(
-                            &serial,
-                            vec!["push".into(), path.into_os_string(), destination.into()],
-                        )?;
-                        read_directory(&serial, directory, message.clone())
-                            .or_else(|error| Ok(JobResult::Message(format!("{message}\n{error}"))))
-                    });
+        theme::panel(ui, |ui| {
+            theme::section(ui, icon::FOLDERS, "Device files", "");
+            ui.horizontal(|ui| {
+                if theme::icon_button(ui, icon::ARROW_UP, "Up").clicked() {
+                    let parent = self
+                        .remote_dir
+                        .trim_end_matches('/')
+                        .rsplit_once('/')
+                        .map_or(
+                            "/",
+                            |(parent, _)| {
+                                if parent.is_empty() {
+                                    "/"
+                                } else {
+                                    parent
+                                }
+                            },
+                        );
+                    self.list_files(ui, parent.to_owned());
                 }
-            }
-            if ui
-                .add_enabled(
-                    self.selected_file.is_some(),
-                    egui::Button::new("Download selected…"),
-                )
-                .clicked()
-            {
-                if let Some(name) = self.selected_file.clone() {
-                    if let Some(path) = rfd::FileDialog::new().set_file_name(&name).save_file() {
-                        let from = remote_join(&self.remote_dir, &name);
-                        self.start(ui, "Downloading file…", move |serial| {
-                            run(
+                if theme::icon_button(ui, icon::ARROWS_CLOCKWISE, "Refresh").clicked() {
+                    self.list_files(ui, self.remote_dir.clone());
+                }
+                let width = (ui.available_width() - 80.0).max(120.0);
+                let response = ui.add(theme::input(&mut self.path_input, "/sdcard", width));
+                if theme::button(ui, "", "Go").clicked()
+                    || (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                {
+                    self.list_files(ui, self.path_input.clone());
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if theme::primary(ui, icon::UPLOAD_SIMPLE, "Upload file…").clicked() {
+                    if let Some(path) = rfd::FileDialog::new().pick_file() {
+                        let directory = self.remote_dir.clone();
+                        self.start(ui, "Uploading file…", move |serial| {
+                            let destination = format!("{}/", directory.trim_end_matches('/'));
+                            let message = run(
                                 &serial,
-                                vec!["pull".into(), from.into(), path.into_os_string()],
-                            )
-                            .map(JobResult::Message)
+                                vec!["push".into(), path.into_os_string(), destination.into()],
+                            )?;
+                            read_directory(&serial, directory, message.clone()).or_else(|error| {
+                                Ok(JobResult::Message(format!("{message}\n{error}")))
+                            })
                         });
                     }
                 }
-            }
-            ui.label(format!("{} items", self.entries.len()));
-        });
-        ui.add_space(4.0);
-        let mut navigate = None;
-        ScrollArea::vertical()
-            .id_salt("tools-files")
-            .max_height(320.0)
-            .show(ui, |ui| {
-                if self.entries.is_empty() {
-                    ui.label("Use Go or Refresh to load the directory.");
-                }
-                for entry in &self.entries {
-                    let text = if entry.directory {
-                        format!("{} /", entry.name)
-                    } else {
-                        entry.name.clone()
-                    };
-                    let response =
-                        ui.selectable_label(self.selected_file.as_ref() == Some(&entry.name), text);
-                    if response.clicked() {
-                        self.selected_file = if entry.directory {
-                            None
-                        } else {
-                            Some(entry.name.clone())
-                        };
-                    }
-                    if entry.directory && response.clicked() {
-                        navigate = Some(remote_join(&self.remote_dir, &entry.name));
+                if ui
+                    .add_enabled(
+                        self.selected_file.is_some(),
+                        Button::new(format!("{}  Download selected…", icon::DOWNLOAD_SIMPLE)),
+                    )
+                    .clicked()
+                {
+                    if let Some(name) = self.selected_file.clone() {
+                        if let Some(path) =
+                            rfd::FileDialog::new().set_file_name(&name).save_file()
+                        {
+                            let from = remote_join(&self.remote_dir, &name);
+                            self.start(ui, "Downloading file…", move |serial| {
+                                run(
+                                    &serial,
+                                    vec!["pull".into(), from.into(), path.into_os_string()],
+                                )
+                                .map(JobResult::Message)
+                            });
+                        }
                     }
                 }
+                theme::pill(ui, Tone::Neutral, &format!("{} items", self.entries.len()));
             });
-        if let Some(path) = navigate {
-            self.list_files(ui, path);
-        }
+            let mut navigate = None;
+            ScrollArea::vertical()
+                .id_salt("tools-files")
+                .max_height(320.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if self.entries.is_empty() {
+                        theme::muted(ui, "Use Go or Refresh to load the directory.");
+                    }
+                    ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for entry in &self.entries {
+                            let glyph = if entry.directory {
+                                icon::FOLDER
+                            } else {
+                                icon::FILE
+                            };
+                            let response = ui.selectable_label(
+                                self.selected_file.as_ref() == Some(&entry.name),
+                                format!("{glyph}  {}", entry.name),
+                            );
+                            if response.clicked() {
+                                self.selected_file = if entry.directory {
+                                    None
+                                } else {
+                                    Some(entry.name.clone())
+                                };
+                            }
+                            if entry.directory && response.clicked() {
+                                navigate = Some(remote_join(&self.remote_dir, &entry.name));
+                            }
+                        }
+                    });
+                });
+            if let Some(path) = navigate {
+                self.list_files(ui, path);
+            }
+        });
     }
 
     fn apps_ui(&mut self, ui: &mut Ui, serials: &[String]) {
-        ui.label(RichText::new("Installed apps").heading());
-        ui.horizontal(|ui| {
-            if ui.button("Refresh apps").clicked() {
-                self.start(ui, "Loading installed apps…", |serial| {
-                    let output = shell(&serial, "pm list packages -3")?;
-                    let mut packages: Vec<_> = output
-                        .lines()
-                        .filter_map(|line| line.trim().strip_prefix("package:").map(str::to_owned))
-                        .collect();
-                    packages.sort();
-                    Ok(JobResult::Apps(packages))
-                });
-            }
-            let single = ui.button("Install APK…").clicked();
-            let batch = serials.len() > 1
-                && ui
-                    .button(format!("Install on all {}…", serials.len()))
-                    .clicked();
-            if single || batch {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Android package", &["apk"])
-                    .pick_file()
-                {
-                    let ids = if batch {
-                        serials.to_vec()
-                    } else {
-                        vec![self.serial.clone()]
-                    };
-                    self.start(ui, "Installing APK…", move |_| {
-                        batch_run(&ids, |id| {
-                            run(
-                                id,
-                                vec!["install".into(), "-r".into(), path.clone().into_os_string()],
-                            )
-                        })
-                    });
-                }
-            }
-            ui.add(
-                egui::TextEdit::singleline(&mut self.app_filter)
-                    .hint_text("Search packages")
-                    .desired_width(180.0),
-            );
-            ui.label(format!("{} apps", self.packages.len()));
-        });
-        let mut launch = None;
-        let filter = self.app_filter.to_lowercase();
-        ScrollArea::vertical()
-            .id_salt("tools-apps")
-            .max_height(350.0)
-            .show(ui, |ui| {
-                if self.packages.is_empty() {
-                    ui.label("Refresh the list to find user-installed apps.");
-                }
-                for package in self
-                    .packages
-                    .iter()
-                    .filter(|package| package.to_lowercase().contains(&filter))
-                {
-                    ui.horizontal(|ui| {
-                        if ui.small_button("Launch").clicked() {
-                            launch = Some(package.clone());
-                        }
-                        ui.label(package);
-                    });
-                }
-            });
-        if let Some(package) = launch {
-            self.start(ui, "Launching app…", move |serial| {
-                shell(
-                    &serial,
-                    &format!(
-                        "monkey -p {} -c android.intent.category.LAUNCHER 1",
-                        shell_quote(&package)
-                    ),
-                )
-                .map(JobResult::Message)
-            });
-        }
-    }
-
-    fn controls_ui(&mut self, ui: &mut Ui, serials: &[String]) {
-        ui.label(RichText::new("Device controls").heading());
-        ui.horizontal_wrapped(|ui| {
-            for (text, keycode) in [
-                ("Home", "3"),
-                ("Back", "4"),
-                ("Recent apps", "187"),
-                ("Wake", "224"),
-                ("Power", "26"),
-                ("Volume +", "24"),
-                ("Volume −", "25"),
-                ("Toggle mute", "164"),
-                ("Notifications", "83"),
-                ("Settings", "176"),
-            ] {
-                if ui.button(text).clicked() {
-                    self.start(ui, "Sending key…", move |serial| {
-                        shell(&serial, &format!("input keyevent {keycode}")).map(JobResult::Message)
-                    });
-                }
-            }
-        });
-        ui.add_space(16.0);
-        if serials.len() > 1 {
+        theme::panel(ui, |ui| {
+            theme::section(ui, icon::SQUARES_FOUR, "Installed apps", "");
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!("Send to all {} selected:", serials.len()));
-                for (label, key) in [("Home", "3"), ("Back", "4"), ("Recent apps", "187")] {
-                    if ui.button(label).clicked() {
-                        let ids = serials.to_vec();
-                        self.start(ui, "Sending group key…", move |_| {
-                            batch_run(&ids, |id| shell(id, &format!("input keyevent {key}")))
+                if theme::button(ui, icon::ARROWS_CLOCKWISE, "Refresh apps").clicked() {
+                    self.start(ui, "Loading installed apps…", |serial| {
+                        let output = shell(&serial, "pm list packages -3")?;
+                        let mut packages: Vec<_> = output
+                            .lines()
+                            .filter_map(|line| {
+                                line.trim().strip_prefix("package:").map(str::to_owned)
+                            })
+                            .collect();
+                        packages.sort();
+                        Ok(JobResult::Apps(packages))
+                    });
+                }
+                let single = theme::primary(ui, icon::PACKAGE, "Install APK…").clicked();
+                let batch = serials.len() > 1
+                    && theme::button(
+                        ui,
+                        icon::DEVICES,
+                        &format!("Install on all {}…", serials.len()),
+                    )
+                    .clicked();
+                if single || batch {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Android package", &["apk"])
+                        .pick_file()
+                    {
+                        let ids = if batch {
+                            serials.to_vec()
+                        } else {
+                            vec![self.serial.clone()]
+                        };
+                        self.start(ui, "Installing APK…", move |_| {
+                            batch_run(&ids, |id| {
+                                run(
+                                    id,
+                                    vec![
+                                        "install".into(),
+                                        "-r".into(),
+                                        path.clone().into_os_string(),
+                                    ],
+                                )
+                            })
                         });
                     }
                 }
             });
-        }
-        if ui.button("Save screenshot…").clicked() {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("PNG image", &["png"])
-                .set_file_name("screenshot.png")
-                .save_file()
-            {
-                self.start(ui, "Capturing screenshot…", move |serial| {
-                    capture_screenshot(&serial, path)
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 120.0).clamp(160.0, 360.0);
+                let hint = format!("{}  Search packages", icon::MAGNIFYING_GLASS);
+                ui.add(theme::input(&mut self.app_filter, &hint, width));
+                theme::pill(ui, Tone::Neutral, &format!("{} apps", self.packages.len()));
+            });
+            let mut launch = None;
+            let filter = self.app_filter.to_lowercase();
+            ScrollArea::vertical()
+                .id_salt("tools-apps")
+                .max_height(350.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if self.packages.is_empty() {
+                        theme::muted(ui, "Refresh the list to find user-installed apps.");
+                    }
+                    let accent = theme::pal(ui).accent;
+                    for package in self
+                        .packages
+                        .iter()
+                        .filter(|package| package.to_lowercase().contains(&filter))
+                    {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(icon::ANDROID_LOGO).size(18.0).color(accent));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if theme::button(ui, icon::PLAY, "Launch").clicked() {
+                                    launch = Some(package.clone());
+                                }
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add(Label::new(package).truncate());
+                                });
+                            });
+                        });
+                    }
+                });
+            if let Some(package) = launch {
+                self.start(ui, "Launching app…", move |serial| {
+                    shell(
+                        &serial,
+                        &format!(
+                            "monkey -p {} -c android.intent.category.LAUNCHER 1",
+                            shell_quote(&package)
+                        ),
+                    )
+                    .map(JobResult::Message)
                 });
             }
+        });
+    }
+
+    fn controls_ui(&mut self, ui: &mut Ui, serials: &[String]) {
+        theme::panel(ui, |ui| {
+            theme::section(ui, icon::GAME_CONTROLLER, "Device controls", "");
+            let groups: [(&str, &[(&str, &str, &str)]); 4] = [
+                (
+                    "Navigation",
+                    &[
+                        (icon::HOUSE, "Home", "3"),
+                        (icon::ARROW_LEFT, "Back", "4"),
+                        (icon::STACK, "Recent apps", "187"),
+                    ],
+                ),
+                (
+                    "Power",
+                    &[(icon::SUN, "Wake", "224"), (icon::POWER, "Power", "26")],
+                ),
+                (
+                    "Volume",
+                    &[
+                        (icon::SPEAKER_HIGH, "Volume +", "24"),
+                        (icon::SPEAKER_LOW, "Volume −", "25"),
+                        (icon::SPEAKER_SLASH, "Toggle mute", "164"),
+                    ],
+                ),
+                (
+                    "System",
+                    &[
+                        (icon::BELL, "Notifications", "83"),
+                        (icon::GEAR, "Settings", "176"),
+                    ],
+                ),
+            ];
+            for (group, keys) in groups {
+                theme::muted(ui, group);
+                ui.horizontal_wrapped(|ui| {
+                    for &(glyph, label, keycode) in keys {
+                        let key = Button::new(format!("{glyph}  {label}"))
+                            .min_size(vec2(140.0, 36.0));
+                        if ui.add(key).clicked() {
+                            self.start(ui, "Sending key…", move |serial| {
+                                shell(&serial, &format!("input keyevent {keycode}"))
+                                    .map(JobResult::Message)
+                            });
+                        }
+                    }
+                });
+            }
+        });
+        if serials.len() > 1 {
+            theme::panel(ui, |ui| {
+                theme::section(
+                    ui,
+                    icon::DEVICES,
+                    &format!("Send to all {} selected", serials.len()),
+                    "",
+                );
+                ui.horizontal_wrapped(|ui| {
+                    for (glyph, label, key) in [
+                        (icon::HOUSE, "Home", "3"),
+                        (icon::ARROW_LEFT, "Back", "4"),
+                        (icon::STACK, "Recent apps", "187"),
+                    ] {
+                        let button =
+                            Button::new(format!("{glyph}  {label}")).min_size(vec2(140.0, 36.0));
+                        if ui.add(button).clicked() {
+                            let ids = serials.to_vec();
+                            self.start(ui, "Sending group key…", move |_| {
+                                batch_run(&ids, |id| shell(id, &format!("input keyevent {key}")))
+                            });
+                        }
+                    }
+                });
+            });
         }
+        theme::panel(ui, |ui| {
+            theme::section(
+                ui,
+                icon::CAMERA,
+                "Screenshot",
+                "Capture the device screen as a PNG file.",
+            );
+            if theme::primary(ui, icon::CAMERA, "Save screenshot…").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("PNG image", &["png"])
+                    .set_file_name("screenshot.png")
+                    .save_file()
+                {
+                    self.start(ui, "Capturing screenshot…", move |serial| {
+                        capture_screenshot(&serial, path)
+                    });
+                }
+            }
+        });
     }
 
     fn shell_ui(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("ADB shell").heading());
-        ui.add(
-            egui::TextEdit::multiline(&mut self.shell_command)
-                .font(egui::TextStyle::Monospace)
-                .hint_text("Enter an Android shell command")
-                .desired_width(f32::INFINITY)
-                .desired_rows(4),
-        );
-        if ui
-            .add_enabled(
-                !self.shell_command.trim().is_empty(),
-                egui::Button::new("Run command"),
-            )
-            .clicked()
-        {
-            let command = self.shell_command.clone();
-            self.start(ui, "Running shell command…", move |serial| {
-                shell(&serial, &command).map(JobResult::Message)
-            });
-        }
+        theme::panel(ui, |ui| {
+            theme::section(ui, icon::TERMINAL_WINDOW, "ADB shell", "");
+            ui.add(
+                egui::TextEdit::multiline(&mut self.shell_command)
+                    .font(egui::TextStyle::Monospace)
+                    .hint_text("Enter an Android shell command")
+                    .margin(egui::Margin::same(10))
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(4),
+            );
+            let filled = !self.shell_command.trim().is_empty();
+            let run_command = ui
+                .add_enabled_ui(filled, |ui| {
+                    theme::primary(ui, icon::PLAY, "Run command")
+                })
+                .inner;
+            if run_command.clicked() {
+                let command = self.shell_command.clone();
+                self.start(ui, "Running shell command…", move |serial| {
+                    shell(&serial, &command).map(JobResult::Message)
+                });
+            }
+        });
     }
 
     fn list_files(&mut self, ui: &Ui, path: String) {
@@ -475,6 +572,23 @@ impl Actions {
             self.output.truncate(boundary);
             self.output.push_str("\n[Output truncated]");
         }
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Actions {
+    /// Sample contents for the demo pictures.
+    pub fn demo(&mut self, page: usize) {
+        self.page = [Page::Files, Page::Apps, Page::Controls, Page::Shell][page];
+        self.entries = [("DCIM", true), ("Download", true), ("notes.txt", false)]
+            .map(|(name, directory)| RemoteEntry {
+                name: name.into(),
+                directory,
+            })
+            .into();
+        self.packages = ["com.example.shop", "com.example.shop.debug", "org.sample.notes"]
+            .map(String::from)
+            .into();
     }
 }
 

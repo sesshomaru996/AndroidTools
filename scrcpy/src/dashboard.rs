@@ -1,5 +1,9 @@
-use crate::{adb::Device, card, state, MUTED, TEAL};
-use eframe::egui::{Button, Color32, ComboBox, RichText, ScrollArea, Ui};
+use crate::{
+    adb::Device,
+    state,
+    theme::{self, icon, pal, Tone},
+};
+use eframe::egui::{ComboBox, RichText, ScrollArea, Ui};
 use serde_json::Value;
 use std::{
     fs::{self, File},
@@ -77,60 +81,116 @@ fn control(dir: &Path, action: &str, expected_lease: Option<&Value>) -> io::Resu
     }
 }
 
-impl Dashboard {
-    pub fn ui(&mut self, ui: &mut Ui, devices: &[Device]) {
+fn age_text(secs: u64) -> String {
+    match secs {
+        0..=59 => format!("{secs} s ago"),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=86399 => format!("{} h ago", secs / 3600),
+        _ => format!("{} d ago", secs / 86400),
+    }
+}
+
+fn bytes_text(bytes: u64) -> String {
+    match bytes {
+        0..=1023 => format!("{bytes} B"),
+        1024..=1_048_575 => format!("{:.1} KB", bytes as f64 / 1024.),
+        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.),
+    }
+}
+
+fn connect(ui: &mut Ui) {
+    theme::panel(ui, |ui| {
+        theme::section(
+            ui,
+            icon::PLUGS_CONNECTED,
+            "Connect an AI",
+            "Add the local MCP server to your AI client so it can work with your devices.",
+        );
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let ras = exe.with_file_name("ras.exe");
+        if !ras.is_file() {
+            theme::banner(ui, Tone::Warn, "Build ras.exe alongside the desktop app.");
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Connect an AI");
-            let Ok(exe)=std::env::current_exe() else{return};
-            let ras=exe.with_file_name("ras.exe");
-            if !ras.is_file(){
-                ui.colored_label(MUTED,"Build ras.exe alongside the desktop app.");
-                return
-            }
-            if ui.button("Copy Codex TOML").clicked(){
-                let path=Value::String(ras.to_string_lossy().into_owned());
+            if theme::button(ui, icon::COPY, "Copy Codex TOML").clicked() {
+                let path = Value::String(ras.to_string_lossy().into_owned());
                 ui.ctx().copy_text(format!("[mcp_servers.android_tools_unified]\ncommand = {path}\nargs = [\"mcp\", \"--stdio\"]\ntool_timeout_sec = 180"));
             }
-            if ui.button("Copy MCP JSON").clicked(){
+            if theme::button(ui, icon::COPY, "Copy MCP JSON").clicked() {
                 ui.ctx().copy_text(serde_json::json!({"mcpServers":{"android_tools_unified":{"command":ras,"args":["mcp","--stdio"]}}}).to_string());
             }
         });
-        ui.separator();
-        let mut online = devices.iter().filter(|d| d.state == "device");
-        let Some(first) = online.next() else {
-            ui.label("Connect a device to manage its automation sessions.");
-            if ui.button("Open artifacts").clicked() {
-                self.notice = control(&state::root().join("automation"), "Open artifacts", None)
-                    .err()
-                    .map(|e| e.to_string())
-                    .unwrap_or_default();
-            }
-            ui.label(&self.notice);
-            return;
-        };
-        let before = self.serial.clone();
-        if !devices
-            .iter()
-            .any(|d| d.serial == self.serial && d.state == "device")
-        {
-            self.serial.clone_from(&first.serial);
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Device");
-            ComboBox::from_id_salt("ai-device")
-                .selected_text(&self.serial)
-                .show_ui(ui, |ui| {
-                    for d in std::iter::once(first).chain(online) {
-                        ui.selectable_value(&mut self.serial, d.serial.clone(), &d.serial);
+    });
+}
+
+impl Dashboard {
+    pub fn ui(&mut self, ui: &mut Ui, devices: &[Device]) {
+        ScrollArea::vertical().id_salt("automation").show(ui, |ui| {
+            connect(ui);
+            let mut online = devices.iter().filter(|d| d.state == "device");
+            let Some(first) = online.next() else {
+                theme::panel(ui, |ui| {
+                    theme::empty(
+                        ui,
+                        icon::DEVICE_MOBILE,
+                        "No device connected",
+                        "Connect a device to manage its automation sessions.",
+                    );
+                    ui.vertical_centered(|ui| {
+                        if theme::button(ui, icon::FOLDER_OPEN, "Open artifacts").clicked() {
+                            self.notice =
+                                control(&state::root().join("automation"), "Open artifacts", None)
+                                    .err()
+                                    .map(|e| e.to_string())
+                                    .unwrap_or_default();
+                        }
+                    });
+                    if !self.notice.is_empty() {
+                        theme::banner(ui, Tone::Bad, &self.notice);
                     }
                 });
-            ui.colored_label(MUTED, "Local CLI & MCP sessions");
+                return;
+            };
+            let before = self.serial.clone();
+            if !devices
+                .iter()
+                .any(|d| d.serial == self.serial && d.state == "device")
+            {
+                self.serial.clone_from(&first.serial);
+            }
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let dir = theme::panel(ui, |ui| {
+                theme::section(ui, icon::ROBOT, "Session", "Local CLI & MCP sessions");
+                ui.horizontal_wrapped(|ui| {
+                    theme::muted(ui, "Device");
+                    ComboBox::from_id_salt("ai-device")
+                        .selected_text(&self.serial)
+                        .show_ui(ui, |ui| {
+                            for d in std::iter::once(first).chain(online) {
+                                ui.selectable_value(&mut self.serial, d.serial.clone(), &d.serial);
+                            }
+                        });
+                });
+                if self.serial != before {
+                    self.last_read = None;
+                    self.notice.clear();
+                }
+                let dir = state::dir(&self.serial);
+                self.refresh(ui, &dir);
+                self.controls(ui, &dir, now);
+                dir
+            });
+            self.history(ui, &dir, now);
         });
-        if self.serial != before {
-            self.last_read = None;
-            self.notice.clear();
-        }
-        let dir = state::dir(&self.serial);
+    }
+
+    fn refresh(&mut self, ui: &Ui, dir: &Path) {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
         if self
             .last_read
@@ -141,7 +201,7 @@ impl Dashboard {
             self.lease = fs::read(dir.join("lease.json"))
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok());
-            self.events = tail(&dir).unwrap_or_else(|e| {
+            self.events = tail(dir).unwrap_or_else(|e| {
                 if e.kind() != io::ErrorKind::NotFound {
                     self.notice = e.to_string();
                 }
@@ -149,71 +209,78 @@ impl Dashboard {
             });
             self.last_read = Some(Instant::now());
         }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        ScrollArea::vertical().id_salt("automation").show(ui, |ui| {
-            self.controls(ui, &dir, now);
-            self.history(ui, &dir, now);
-        });
     }
 
     fn controls(&mut self, ui: &mut Ui, dir: &Path, now: u64) {
-        card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                let (color, state) = if self.stopped {
-                    (Color32::DARK_RED, "Stopped")
-                } else if self.paused {
-                    (MUTED, "Paused")
+        ui.horizontal_wrapped(|ui| {
+            let (tone, state) = if self.stopped {
+                (Tone::Bad, "Stopped")
+            } else if self.paused {
+                (Tone::Warn, "Paused")
+            } else {
+                (Tone::Good, "Enabled")
+            };
+            theme::pill(ui, tone, state);
+            if let Some(lease) = &self.lease {
+                let secs = lease["expires"]
+                    .as_u64()
+                    .unwrap_or_default()
+                    .saturating_sub(now);
+                let owner = lease["session"].as_str().unwrap_or("?");
+                let text = if secs > 0 {
+                    format!("Lease: {owner} · {secs}s left")
                 } else {
-                    (TEAL, "Enabled")
+                    format!("Expired lease: {owner}")
                 };
-                ui.label(RichText::new(state).strong().color(color));
-                if let Some(lease) = &self.lease {
-                    let secs = lease["expires"]
-                        .as_u64()
-                        .unwrap_or_default()
-                        .saturating_sub(now);
-                    let owner = lease["session"].as_str().unwrap_or("?");
-                    ui.label(if secs > 0 {
-                        format!("Lease: {owner} · {secs}s left")
-                    } else {
-                        format!("Expired lease: {owner}")
-                    });
-                } else {
-                    ui.colored_label(MUTED, "No lease");
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                for (label, enabled) in [
-                    (if self.paused { "Resume" } else { "Pause" }, !self.stopped),
-                    (if self.stopped { "Enable" } else { "Stop" }, true),
-                    ("Release lease", self.lease.is_some()),
-                    ("Open artifacts", true),
-                ] {
-                    if ui.add_enabled(enabled, Button::new(label)).clicked() {
-                        self.notice = control(dir, label, self.lease.as_ref())
-                            .err()
-                            .map(|e| e.to_string())
-                            .unwrap_or_default();
-                        self.last_read = None;
-                    }
-                }
-            });
-            ui.small(
-                "Controls apply at command boundaries. In-flight ADB operations can still finish.",
-            );
-            if !self.notice.is_empty() {
-                ui.colored_label(Color32::DARK_RED, &self.notice);
+                theme::meta(ui, icon::LOCK, &text);
+            } else {
+                theme::meta(ui, icon::LOCK_OPEN, "No lease");
             }
         });
+        ui.horizontal(|ui| {
+            for (label, glyph, enabled) in [
+                if self.paused {
+                    ("Resume", icon::PLAY, !self.stopped)
+                } else {
+                    ("Pause", icon::PAUSE, !self.stopped)
+                },
+                if self.stopped {
+                    ("Enable", icon::POWER, true)
+                } else {
+                    ("Stop", icon::STOP, true)
+                },
+                ("Release lease", icon::LOCK_OPEN, self.lease.is_some()),
+                ("Open artifacts", icon::FOLDER_OPEN, true),
+            ] {
+                let response = ui
+                    .add_enabled_ui(enabled, |ui| {
+                        if label == "Stop" {
+                            theme::danger(ui, glyph, label)
+                        } else {
+                            theme::button(ui, glyph, label)
+                        }
+                    })
+                    .inner;
+                if response.clicked() {
+                    self.notice = control(dir, label, self.lease.as_ref())
+                        .err()
+                        .map(|e| e.to_string())
+                        .unwrap_or_default();
+                    self.last_read = None;
+                }
+            }
+        });
+        theme::muted(
+            ui,
+            "Controls apply at command boundaries. In-flight ADB operations can still finish.",
+        );
+        if !self.notice.is_empty() {
+            theme::banner(ui, Tone::Bad, &self.notice);
+        }
     }
 
     fn history(&mut self, ui: &mut Ui, dir: &Path, now: u64) {
-        card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        theme::panel(ui, |ui| {
             let mut raw = 0.;
             let mut returned = 0.;
             for event in &self.events {
@@ -227,20 +294,33 @@ impl Dashboard {
                 }
             }
             ui.horizontal_wrapped(|ui| {
-                ui.strong(format!("Recent activity ({})", self.events.len()));
-                ui.checkbox(&mut self.errors_only, "Errors only");
+                let accent = pal(ui).accent;
+                ui.label(RichText::new(icon::PULSE).size(18.).color(accent));
+                ui.label(RichText::new("Recent activity").heading());
+                theme::pill(ui, Tone::Neutral, &self.events.len().to_string());
                 if raw > 0. {
-                    ui.colored_label(
-                        TEAL,
-                        format!(
+                    theme::pill(
+                        ui,
+                        Tone::Good,
+                        &format!(
                             "Output reduction: {:.0}% by bytes",
                             100. * (1. - returned / raw)
                         ),
                     );
                 }
             });
+            theme::toggle(ui, &mut self.errors_only, "Errors only", "");
             if self.events.is_empty() {
-                ui.label("No activity recorded. Run ras.exe or connect a local MCP client.");
+                theme::empty(
+                    ui,
+                    icon::PULSE,
+                    "No activity recorded",
+                    "Run ras.exe or connect a local MCP client.",
+                );
+            }
+            let failed = |e: &Value| e["ok"].as_bool() != Some(true);
+            if self.errors_only && !self.events.is_empty() && !self.events.iter().any(failed) {
+                theme::muted(ui, "No errors in recent activity.");
             }
             for event in &self.events {
                 let ok = event["ok"].as_bool() == Some(true);
@@ -250,16 +330,16 @@ impl Dashboard {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     if ok {
-                        ui.colored_label(TEAL, "OK");
+                        theme::pill(ui, Tone::Good, "OK");
                     } else {
-                        ui.colored_label(Color32::DARK_RED, "FAIL");
+                        theme::pill(ui, Tone::Bad, "FAIL");
                     }
-                    ui.strong(event["tool"].as_str().unwrap_or("?"));
-                    ui.label(event["session"].as_str().unwrap_or("?"));
+                    ui.label(theme::strong(event["tool"].as_str().unwrap_or("?"), 14.));
+                    theme::meta(ui, icon::USER, event["session"].as_str().unwrap_or("?"));
                     let age = now.saturating_sub(event["ts"].as_u64().unwrap_or(now));
-                    ui.colored_label(MUTED, format!("{age}s ago"));
+                    theme::meta(ui, icon::CLOCK, &age_text(age));
                     if let Some(n) = event["bytes"].as_u64() {
-                        ui.small(format!("{n} B"));
+                        theme::meta(ui, icon::DATABASE, &bytes_text(n));
                     }
                 });
                 if let Some(summary) = event["summary"].as_str().filter(|s| !s.is_empty()) {
@@ -280,7 +360,7 @@ impl Dashboard {
                                     ));
                                 }
                             } else {
-                                ui.label("Report unavailable.");
+                                theme::muted(ui, "Report unavailable.");
                             }
                         })
                     });
@@ -293,6 +373,16 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ages_and_sizes_are_readable() {
+        assert_eq!(age_text(59), "59 s ago");
+        assert_eq!(age_text(60), "1 min ago");
+        assert_eq!(age_text(7200), "2 h ago");
+        assert_eq!(age_text(172800), "2 d ago");
+        assert_eq!(bytes_text(1023), "1023 B");
+        assert_eq!(bytes_text(1536), "1.5 KB");
+        assert_eq!(bytes_text(2 * 1_048_576), "2.0 MB");
+    }
     #[test]
     fn controls_and_recent_history() -> io::Result<()> {
         let dir = std::env::temp_dir().join(format!("ras-dashboard-{}", std::process::id()));

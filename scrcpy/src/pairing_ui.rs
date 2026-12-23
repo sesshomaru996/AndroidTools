@@ -1,4 +1,7 @@
-use crate::{card, pairing, primary, MUTED, TEAL};
+use crate::{
+    pairing,
+    theme::{self, icon, Tone},
+};
 use eframe::egui::*;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -6,6 +9,23 @@ use std::sync::{
 };
 
 type Outcome = Result<String, String>;
+
+/// Card-style frame for modal dialogs.
+pub(crate) fn modal_frame(ctx: &Context) -> Frame {
+    let p = theme::pal_ctx(ctx);
+    Frame::new()
+        .fill(p.surface)
+        .corner_radius(theme::CARD_RADIUS)
+        .inner_margin(20)
+        .stroke(Stroke::new(1_f32, p.border))
+}
+
+fn step(ui: &mut Ui, number: &str, text: &str) {
+    ui.horizontal_top(|ui| {
+        theme::pill(ui, Tone::Good, number);
+        ui.add(Label::new(text).wrap());
+    });
+}
 
 #[derive(Default)]
 pub struct Pairing {
@@ -51,29 +71,23 @@ impl Pairing {
     }
 
     fn manual(&mut self, ui: &mut Ui) {
-        ui.visuals_mut().extreme_bg_color = crate::BG;
-        ui.label("Choose “Pair device with pairing code” on your phone. Use the port in that dialog, not the connection port.");
+        step(ui, "3", "Choose “Pair device with pairing code” on your phone.");
+        theme::muted(
+            ui,
+            "Use the port in that dialog, not the connection port.",
+        );
         ui.add_enabled_ui(self.pending.is_none(), |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.strong("Pairing IP:port");
-                    ui.add(
-                        TextEdit::singleline(&mut self.address)
-                            .hint_text("IP:port")
-                            .desired_width(210.),
-                    );
+                    ui.label(theme::strong("Pairing IP:port", 13.));
+                    ui.add(theme::input(&mut self.address, "IP:port", 220.));
                 });
                 ui.vertical(|ui| {
-                    ui.strong("Pairing code");
-                    ui.add(
-                        TextEdit::singleline(&mut self.code)
-                            .hint_text("6 digits")
-                            .password(true)
-                            .desired_width(110.),
-                    );
+                    ui.label(theme::strong("Pairing code", 13.));
+                    ui.add(theme::input(&mut self.code, "6 digits", 120.).password(true));
                 });
             });
-            if primary(ui, "Pair and connect").clicked() {
+            if theme::primary(ui, icon::LINK, "Pair and connect").clicked() {
                 let address = self.address.clone();
                 let code = std::mem::take(&mut self.code);
                 self.start(ui.ctx().clone(), move |_| pairing::pair(&address, &code));
@@ -98,22 +112,34 @@ impl Pairing {
                 self.texture = None;
             }
         }
-        let modal = Modal::new(Id::new("pair-device")).frame(card()).show(ctx, |ui| {
-            ui.set_width(410.);
-            ui.horizontal(|ui| {
-                ui.heading("Pair a device");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Close").clicked() {
-                        self.open = false;
-                    }
+        let frame = modal_frame(ctx);
+        let modal = Modal::new(Id::new("pair-device"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(410.);
+                let p = theme::pal(ui);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(icon::DEVICE_MOBILE)
+                            .size(24.)
+                            .color(p.accent),
+                    );
+                    ui.heading("Pair a device");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if theme::icon_button(ui, icon::X, "Close").clicked() {
+                            self.open = false;
+                        }
+                    });
                 });
-            });
-            ui.colored_label(MUTED, "On the same Wi-Fi network, open Developer options > Wireless debugging on Android 11 or newer.");
-            ui.horizontal(|ui| {
                 let mut qr = self.qr;
-                ui.selectable_value(&mut qr, false, "Pairing code");
-                ui.selectable_value(&mut qr, true, "QR code");
-                if qr != self.qr {
+                if theme::segmented(
+                    ui,
+                    &mut qr,
+                    &[
+                        (false, icon::PASSWORD, "Pairing code"),
+                        (true, icon::QR_CODE, "QR code"),
+                    ],
+                ) {
                     self.close();
                     self.open = true;
                     self.qr = qr;
@@ -121,32 +147,54 @@ impl Pairing {
                         self.new_qr(ctx);
                     }
                 }
-            });
-            if self.qr {
-                ui.label("Choose “Pair device with QR code” and scan below.");
-                if let Some(texture) = &self.texture {
-                    ui.vertical_centered(|ui| {
-                        ui.image(texture);
-                    });
-                } else if ui.button("Generate new QR code").clicked() {
-                    self.new_qr(ctx);
+                step(
+                    ui,
+                    "1",
+                    "On Android 11 or newer, join the same Wi-Fi network as this computer.",
+                );
+                step(ui, "2", "Open Developer options > Wireless debugging.");
+                if self.qr {
+                    step(ui, "3", "Choose “Pair device with QR code” and scan below.");
+                    if let Some(texture) = &self.texture {
+                        ui.vertical_centered(|ui| {
+                            // Phone cameras need a light quiet zone, also in dark mode.
+                            Frame::new()
+                                .fill(Color32::WHITE)
+                                .corner_radius(theme::RADIUS)
+                                .inner_margin(12)
+                                .show(ui, |ui| {
+                                    ui.image(texture);
+                                });
+                        });
+                    } else if theme::primary(
+                        ui,
+                        icon::ARROWS_CLOCKWISE,
+                        "Generate new QR code",
+                    )
+                    .clicked()
+                    {
+                        self.new_qr(ctx);
+                    }
+                } else {
+                    self.manual(ui);
                 }
-            } else {
-                self.manual(ui);
-            }
-            if self.pending.is_some() {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(if self.qr { "Waiting for device…" } else { "Pairing…" });
-                });
-            }
-            if let Some(result) = &self.result {
-                match result {
-                    Ok(msg) => ui.colored_label(TEAL, msg),
-                    Err(msg) => ui.colored_label(Color32::from_rgb(174, 45, 35), msg),
-                };
-            }
-        });
+                if self.pending.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(if self.qr {
+                            "Waiting for device…"
+                        } else {
+                            "Pairing…"
+                        });
+                    });
+                }
+                if let Some(result) = &self.result {
+                    match result {
+                        Ok(msg) => theme::banner(ui, Tone::Good, msg),
+                        Err(msg) => theme::banner(ui, Tone::Bad, msg),
+                    }
+                }
+            });
         if !self.open || modal.should_close() {
             self.close();
         }
@@ -156,6 +204,7 @@ impl Pairing {
 #[test]
 fn escape_clears_pairing_code_and_signals_cancellation() {
     let ctx = Context::default();
+    theme::install(&ctx);
     let mut dialog = Pairing {
         open: true,
         code: "012345".into(),

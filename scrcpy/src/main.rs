@@ -4,15 +4,19 @@ mod adb;
 mod adb_wire;
 mod build_ui;
 mod dashboard;
+#[cfg(debug_assertions)]
+mod demo;
 mod pairing;
 mod pairing_ui;
 mod preview;
 mod state;
+mod theme;
 mod tray;
 
 use eframe::egui::*;
 use serde::{Deserialize, Serialize};
 use state::tool;
+use theme::{icon, pal, Tone};
 use std::{
     collections::{HashMap, HashSet},
     os::windows::process::CommandExt,
@@ -21,15 +25,52 @@ use std::{
     time::Duration,
 };
 
-const TEAL: Color32 = Color32::from_rgb(0, 111, 99);
-const INK: Color32 = Color32::from_rgb(22, 39, 54);
-const MUTED: Color32 = Color32::from_rgb(82, 102, 119);
-const BG: Color32 = Color32::from_rgb(241, 245, 248);
 const PROFILES: [(&str, u32, u32, u32); 3] = [
     ("Focus", 1920, 60, 8),
     ("Balanced", 1280, 30, 4),
     ("Economy", 640, 15, 1),
 ];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Tab {
+    Devices,
+    Tools,
+    Build,
+    Automation,
+    Preferences,
+}
+impl Tab {
+    /// Icon, title, and what the page is for.
+    fn info(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Devices => (
+                icon::DEVICE_MOBILE,
+                "Devices",
+                "Connect, mirror and record Android devices",
+            ),
+            Self::Tools => (
+                icon::WRENCH,
+                "Device tools",
+                "Files, apps, controls and shell for one device",
+            ),
+            Self::Build => (
+                icon::HAMMER,
+                "Build & logs",
+                "Build, check and inspect Android projects",
+            ),
+            Self::Automation => (
+                icon::ROBOT,
+                "AI Automation",
+                "Connect AI clients and supervise their sessions",
+            ),
+            Self::Preferences => (
+                icon::GEAR_SIX,
+                "Preferences",
+                "Appearance, mirroring and device names",
+            ),
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -44,6 +85,7 @@ struct Settings {
     aliases: HashMap<String, String>,
     groups: HashMap<String, String>,
     on_close: tray::OnClose,
+    theme: theme::Mode,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -58,6 +100,7 @@ impl Default for Settings {
             aliases: HashMap::new(),
             groups: HashMap::new(),
             on_close: tray::OnClose::Ask,
+            theme: theme::Mode::System,
         }
     }
 }
@@ -124,7 +167,10 @@ struct App {
     dashboard: dashboard::Dashboard,
     build: build_ui::BuildUi,
     tray: tray::Tray,
-    tab: usize,
+    tab: Tab,
+    logo: TextureHandle,
+    /// Settings as last written to disk.
+    saved: serde_json::Value,
     query: String,
     address: String,
     notice: String,
@@ -132,48 +178,46 @@ struct App {
     pairing: pairing_ui::Pairing,
     grid: bool,
 }
-fn primary(ui: &mut Ui, label: &str) -> Response {
-    ui.add(
-        Button::new(RichText::new(label).color(Color32::WHITE).strong())
-            .fill(TEAL)
-            .corner_radius(7),
+fn logo(ctx: &Context) -> TextureHandle {
+    let image = image::load_from_memory(include_bytes!("../assets/logo.png"))
+        .expect("bundled logo")
+        .into_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    ctx.load_texture(
+        "logo",
+        ColorImage::from_rgba_unmultiplied(size, &image),
+        TextureOptions::LINEAR.with_mipmap_mode(Some(TextureFilter::Linear)),
     )
 }
-fn card() -> Frame {
-    Frame::new()
-        .fill(Color32::WHITE)
-        .corner_radius(12)
-        .inner_margin(16)
-        .stroke(Stroke::new(1_f32, Color32::from_gray(224)))
+fn battery_icon(level: &str) -> &'static str {
+    match level.trim_end_matches('%').parse::<u8>() {
+        Ok(80..) => icon::BATTERY_FULL,
+        Ok(50..) => icon::BATTERY_HIGH,
+        Ok(20..) => icon::BATTERY_MEDIUM,
+        Ok(_) => icon::BATTERY_LOW,
+        Err(_) => icon::BATTERY_WARNING,
+    }
 }
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = &cc.egui_ctx;
-        let mut style = (*ctx.style()).clone();
-        style.visuals = Visuals::light();
-        style.visuals.override_text_color = Some(INK);
-        style.visuals.panel_fill = BG;
-        style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(229, 237, 241);
-        style
-            .text_styles
-            .insert(TextStyle::Small, FontId::proportional(12.));
-        style.spacing.button_padding = vec2(13., 8.);
-        style.spacing.item_spacing = vec2(10., 10.);
-        style
-            .text_styles
-            .insert(TextStyle::Body, FontId::proportional(15.));
-        style
-            .text_styles
-            .insert(TextStyle::Button, FontId::proportional(14.));
-        ctx.set_style(style);
+        theme::install(ctx);
         let (tx, rx) = mpsc::channel();
-        let c = ctx.clone();
-        adb::watch(tx, c);
         let mut settings = Settings::load(&state::root());
         if settings.profile >= PROFILES.len() {
             settings.profile = 1
         }
+        settings.theme.apply(ctx);
+        #[cfg(debug_assertions)]
+        let live = !demo::enabled();
+        #[cfg(not(debug_assertions))]
+        let live = true;
+        if live {
+            adb::watch(tx, ctx.clone());
+        }
         Self {
+            logo: logo(ctx),
+            saved: serde_json::to_value(&settings).unwrap_or_default(),
             settings,
             rx,
             devices: vec![],
@@ -184,7 +228,7 @@ impl App {
             dashboard: Default::default(),
             build: Default::default(),
             tray: tray::Tray::new(cc),
-            tab: 0,
+            tab: Tab::Devices,
             query: String::new(),
             address: String::new(),
             notice: "Waiting for ADB…".into(),
@@ -208,7 +252,7 @@ impl App {
                     if first && self.devices.iter().filter(|d| d.state == "device").count() == 1 {
                         self.selected.insert(self.devices[0].serial.clone());
                     }
-                    self.notice = "ADB connected   /   Listening for device changes".into();
+                    self.notice = "ADB connected. Listening for device changes.".into();
                 }
                 Err(e) => {
                     self.devices.clear();
@@ -241,7 +285,7 @@ impl App {
         }
         self.streams.retain(|id, _| {
             self.grid
-                && self.tab == 0
+                && self.tab == Tab::Devices
                 && self.selected.contains(id)
                 && !self.mirrors.contains_key(id)
                 && ctx.input(|i| i.viewport().minimized != Some(true))
@@ -311,38 +355,98 @@ impl App {
             ctx.request_repaint();
         });
     }
+    fn online(&self) -> usize {
+        self.devices.iter().filter(|d| d.state == "device").count()
+    }
+    fn stats(&self, ui: &mut Ui) {
+        let p = pal(ui);
+        let online = self.online();
+        let waiting = self.devices.len() - online;
+        let width = (ui.available_width() - 3. * 10.) / 4.;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.;
+            for (glyph, count, label, tone) in [
+                (icon::PLUGS_CONNECTED, online, "Online", Tone::Good),
+                (icon::CHECK_SQUARE, self.selected.len(), "Selected", Tone::Good),
+                (icon::SCREENCAST, self.mirrors.len(), "Mirroring", Tone::Good),
+                (icon::WARNING, waiting, "Not ready", Tone::Warn),
+            ] {
+                let (fg, bg) = if count == 0 { Tone::Neutral } else { tone }.colors(p);
+                theme::card(ui).inner_margin(12).show(ui, |ui| {
+                    ui.set_width(width - 26.);
+                    ui.horizontal_top(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(36., 36.), Sense::hover());
+                        ui.painter().rect_filled(rect, theme::RADIUS, bg);
+                        ui.painter().text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            glyph,
+                            FontId::proportional(19.),
+                            fg,
+                        );
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.;
+                            ui.label(theme::strong(count.to_string(), 18.));
+                            ui.add(
+                                Label::new(RichText::new(label).small().color(p.muted)).truncate(),
+                            );
+                        });
+                    });
+                });
+            }
+        });
+    }
     fn devices_ui(&mut self, ui: &mut Ui) {
+        // Short windows keep the space for the devices themselves.
+        if ui.available_height() > 440. {
+            self.stats(ui);
+            ui.add_space(4.);
+        }
         let mut select_visible = false;
         ui.horizontal_wrapped(|ui| {
-            ui.add(
-                TextEdit::singleline(&mut self.query)
-                    .hint_text("Model, IP, group or serial")
-                    .desired_width(190.),
-            );
-            if ui.button("Select visible").clicked() {
+            ui.add(theme::input(
+                &mut self.query,
+                "Search model, IP, group or serial",
+                230.,
+            ));
+            if theme::button(ui, icon::CHECKS, "Select visible").clicked() {
                 select_visible = true;
             }
-            if ui.button("Clear").clicked() {
+            let any = !self.selected.is_empty();
+            if theme::button_if(ui, any, icon::X, "Clear").clicked() {
                 self.selected.clear()
             }
-            ui.toggle_value(&mut self.grid, "Live grid")
-                .on_hover_text("Preview selected devices. Hidden tiles stop streaming.");
-            ui.add_enabled_ui(!self.selected.is_empty(), |ui| {
-                if primary(ui, "Mirror selected").clicked() {
-                    for id in self.selected.clone() {
-                        self.mirror(&id, false);
-                    }
+            let label = format!("Mirror selected ({})", self.selected.len());
+            if theme::primary_if(ui, any, icon::SCREENCAST, &label).clicked() {
+                for id in self.selected.clone() {
+                    self.mirror(&id, false);
                 }
-            });
+            }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label("New sessions:");
-            ui.checkbox(&mut self.settings.screen_off, "Screen off while mirroring")
-                .on_hover_text("Keep Android awake and controllable with the physical display off. Applies to Mirror and Record.");
-            ui.checkbox(&mut self.settings.show_touches, "Show physical touches")
-                .on_hover_text("Highlight touches on the phone, not mouse clicks.");
+            ui.spacing_mut().item_spacing.x = 10.;
+            theme::toggle(
+                ui,
+                &mut self.grid,
+                "Live grid",
+                "Preview selected devices. Hidden tiles stop streaming.",
+            );
+            ui.add_space(8.);
+            theme::toggle(
+                ui,
+                &mut self.settings.screen_off,
+                "Screen off in mirror",
+                "Keep Android awake and controllable with the physical display off. Applies to new Mirror and Record sessions.",
+            );
+            ui.add_space(8.);
+            theme::toggle(
+                ui,
+                &mut self.settings.show_touches,
+                "Show touches",
+                "Highlight touches on the phone, not mouse clicks. Applies to new sessions.",
+            );
         });
-        ui.add_space(6.);
+        ui.add_space(4.);
         let q = self.query.to_lowercase();
         let devices: Vec<_> = self
             .devices
@@ -381,234 +485,470 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if devices.is_empty() {
-                    ui.label("No matching devices. Connect via USB or use Wireless ADB below.");
+                    if self.devices.is_empty() {
+                        theme::empty(
+                            ui,
+                            icon::USB,
+                            "No devices yet",
+                            "Plug in a phone with USB debugging on, or pair one over Wi-Fi below.",
+                        );
+                    } else {
+                        theme::empty(
+                            ui,
+                            icon::MAGNIFYING_GLASS,
+                            "No matching devices",
+                            "Try another model, IP, group or serial.",
+                        );
+                    }
+                    return;
                 }
-                let cols = if self.grid {
-                    ((ui.available_width() + 10.) / 270.).floor().max(1.) as usize
-                } else {
-                    1
-                };
-                let width = (ui.available_width() + 10.) / cols as f32 - 10.;
+                let gap = 12.;
+                let min = if self.grid { 280. } else { 340. };
+                let cols = ((ui.available_width() + gap) / (min + gap)).floor().max(1.) as usize;
+                let width = (ui.available_width() + gap) / cols as f32 - gap;
+                ui.spacing_mut().item_spacing = vec2(gap, gap);
                 for row in devices.chunks(cols) {
                     ui.horizontal_top(|ui| {
                         for d in row {
-                            let id = &d.serial;
-                            ui.push_id(id, |ui| {
-                                ui.vertical(|ui| {
-                                    ui.set_width(width);
-                                    card().show(ui, |ui| {
-                                        ui.set_width(width - 34.);
-                                        let mut checked = self.selected.contains(id);
-                                        let online = d.state == "device";
-                                        ui.horizontal_wrapped(|ui| {
-                                            if ui
-                                                .add_enabled(
-                                                    online,
-                                                    Checkbox::without_text(&mut checked),
-                                                )
-                                                .changed()
-                                            {
-                                                if checked {
-                                                    self.selected.insert(id.clone());
-                                                } else {
-                                                    self.selected.remove(id);
-                                                }
-                                            }
-                                            let name = self
-                                                .settings
-                                                .aliases
-                                                .get(id)
-                                                .filter(|s| !s.is_empty())
-                                                .unwrap_or(&d.model);
-                                            ui.label(
-                                                RichText::new(if name.is_empty() {
-                                                    id
-                                                } else {
-                                                    name
-                                                })
-                                                .size(18.)
-                                                .strong(),
-                                            );
-                                            ui.colored_label(
-                                                if online { TEAL } else { MUTED },
-                                                if self.mirrors.contains_key(id) {
-                                                    "Mirroring"
-                                                } else if online {
-                                                    "Online"
-                                                } else {
-                                                    &d.state
-                                                },
-                                            );
-                                        });
-                                        if online {
-                                            ui.colored_label(
-                                                MUTED,
-                                                format!(
-                                                    "Android {}   /   {}   /   {}",
-                                                    d.android, d.ip, d.battery
-                                                ),
-                                            );
-                                        }
-                                        if let Some(group) =
-                                            self.settings.groups.get(id).filter(|g| !g.is_empty())
-                                        {
-                                            ui.small(group);
-                                        }
-                                        if !d.model.is_empty() {
-                                            ui.label(RichText::new(id).size(12.).color(MUTED));
-                                        }
-                                        if self.grid && checked && !self.mirrors.contains_key(id) {
-                                            let (r, _) = ui.allocate_exact_size(
-                                                vec2(ui.available_width(), 320.),
-                                                Sense::hover(),
-                                            );
-                                            if ui.is_rect_visible(r)
-                                                && ui
-                                                    .ctx()
-                                                    .input(|i| i.viewport().minimized != Some(true))
-                                            {
-                                                visible.insert(id.clone());
-                                                let s = self
-                                                    .streams
-                                                    .entry(id.clone())
-                                                    .or_insert_with(|| Stream {
-                                                        session: preview::Preview::start(
-                                                            id.clone(),
-                                                            ui.ctx().clone(),
-                                                            self.settings.gpu,
-                                                        ),
-                                                        texture: None,
-                                                    });
-                                                if let Some(frame) = s.session.frame() {
-                                                    if let Some(t) = &mut s.texture {
-                                                        t.set(frame, TextureOptions::LINEAR)
-                                                    } else {
-                                                        s.texture = Some(ui.ctx().load_texture(
-                                                            id,
-                                                            frame,
-                                                            TextureOptions::LINEAR,
-                                                        ));
-                                                    }
-                                                }
-                                                ui.painter().rect_filled(r, 8., INK);
-                                                if let Some(t) = &s.texture {
-                                                    ui.painter().image(
-                                                        t.id(),
-                                                        Rect::from_center_size(
-                                                            r.center(),
-                                                            vec2(180., 320.),
-                                                        ),
-                                                        Rect::from_min_max(
-                                                            Pos2::ZERO,
-                                                            pos2(1., 1.),
-                                                        ),
-                                                        Color32::WHITE,
-                                                    );
-                                                }
-                                                ui.small(s.session.status());
-                                            } else {
-                                                ui.small("Paused");
-                                            }
-                                        }
-                                        ui.add_enabled_ui(online, |ui| {
-                                            ui.horizontal_wrapped(|ui| {
-                                                ui.add_enabled_ui(
-                                                    !self.mirrors.contains_key(id),
-                                                    |ui| {
-                                                        ui.horizontal(|ui| {
-                                                            if primary(ui, "Mirror").clicked() {
-                                                                self.mirror(id, false)
-                                                            }
-                                                            if ui.button("Record MP4").clicked() {
-                                                                self.mirror(id, true)
-                                                            }
-                                                        });
-                                                    },
-                                                );
-                                                if ui.button("Tools").clicked() {
-                                                    self.selected = HashSet::from([id.clone()]);
-                                                    self.tab = 1;
-                                                }
-                                            });
-                                            if self.mirrors.contains_key(id) {
-                                                ui.label("In mirror: Left Alt+O screen off  /  Left Alt+Shift+O screen on  /  Left Alt+R rotate");
-                                            }
-                                        });
-                                    });
-                                });
-                            });
+                            ui.push_id(&d.serial, |ui| self.device_card(ui, d, width, &mut visible));
                         }
                     });
                 }
             });
         self.streams.retain(|id, _| visible.contains(id));
     }
-    fn settings_ui(&mut self, ui: &mut Ui) {
-        card().show(ui, |ui| {
-            ui.set_width(ui.available_width() - 2.);
-            ui.heading("Mirror profile");
-            ui.label("Applies to new windows. Size is the longest edge in pixels.");
-            for (i, (name, size, fps, rate)) in PROFILES.iter().enumerate() {
-                ui.radio_value(
-                    &mut self.settings.profile,
-                    i,
-                    format!("{name}     {size} px   /   {fps} fps   /   {rate} Mbps"),
-                );
-            }
+    fn device_card(
+        &mut self,
+        ui: &mut Ui,
+        d: &adb::Device,
+        width: f32,
+        visible: &mut HashSet<String>,
+    ) {
+        let p = pal(ui);
+        let id = &d.serial;
+        let online = d.state == "device";
+        let mirroring = self.mirrors.contains_key(id);
+        let mut checked = self.selected.contains(id);
+        let name = [self.settings.aliases.get(id), Some(&d.model), Some(id)]
+            .into_iter()
+            .flatten()
+            .find(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_default();
+        let mut frame = theme::card(ui);
+        if checked {
+            frame = frame.stroke(Stroke::new(1.5_f32, p.accent));
+        }
+        // The row this card sits in is horizontal.
+        ui.vertical(|ui| frame.show(ui, |ui| {
+            ui.set_width(width - 35.);
+            ui.spacing_mut().item_spacing = vec2(8., 8.);
             ui.horizontal(|ui| {
-                ui.label("Codec");
-                for codec in ["h264", "h265", "av1"] {
-                    ui.selectable_value(&mut self.settings.codec, codec.into(), codec);
+                let (tone, state) = match d.state.as_str() {
+                    _ if mirroring => (Tone::Good, "Mirroring"),
+                    "device" => (Tone::Good, "Online"),
+                    "unauthorized" => (Tone::Warn, "Unauthorized"),
+                    "offline" => (Tone::Neutral, "Offline"),
+                    other => (Tone::Neutral, other),
+                };
+                let (fg, bg) = tone.colors(p);
+                let (rect, _) = ui.allocate_exact_size(vec2(42., 42.), Sense::hover());
+                ui.painter().rect_filled(rect, 10, bg);
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    icon::DEVICE_MOBILE,
+                    FontId::proportional(24.),
+                    fg,
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::check(ui, online, &mut checked, "Select device").changed() {
+                        if checked {
+                            self.selected.insert(id.clone());
+                        } else {
+                            self.selected.remove(id);
+                        }
+                    }
+                    theme::pill(ui, tone, state);
+                    ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.;
+                        ui.add(Label::new(theme::strong(&name, 16.)).truncate());
+                        ui.add(Label::new(RichText::new(id).small().color(p.muted)).truncate())
+                            .on_hover_text(id);
+                    });
+                });
+            });
+            let group = self.settings.groups.get(id).filter(|g| !g.is_empty());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.;
+                if online {
+                    theme::meta(ui, icon::ANDROID_LOGO, &format!("Android {}", d.android));
+                    if !d.ip.is_empty() {
+                        theme::meta(ui, icon::WIFI_HIGH, &d.ip);
+                    }
+                    if !d.battery.is_empty() {
+                        theme::meta(ui, battery_icon(&d.battery), &d.battery);
+                    }
+                } else if d.state == "unauthorized" {
+                    theme::muted(ui, "Unlock the phone and allow USB debugging.");
+                }
+                if let Some(group) = group {
+                    theme::meta(ui, icon::TAG, group);
                 }
             });
-            ui.checkbox(&mut self.settings.audio, "Stream audio");
-            ui.checkbox(&mut self.settings.top, "Always on top");
-            ui.checkbox(
-                &mut self.settings.gpu,
-                "Try D3D11VA for grid previews (CPU fallback)",
-            );
-            ui.separator();
-            self.settings.on_close.ui(ui);
-            ui.separator();
-            ui.heading("Names and groups");
-            ui.label("Filter by a group on Devices, then choose Select visible.");
-            for d in &self.devices {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(if d.model.is_empty() {
-                        &d.serial
-                    } else {
-                        &d.model
-                    });
-                    ui.add(
-                        TextEdit::singleline(
-                            self.settings.aliases.entry(d.serial.clone()).or_default(),
-                        )
-                        .hint_text("Local alias")
-                        .desired_width(160.),
-                    );
-                    ui.add(
-                        TextEdit::singleline(
-                            self.settings.groups.entry(d.serial.clone()).or_default(),
-                        )
-                        .hint_text("Group")
-                        .desired_width(140.),
-                    );
-                });
+            if self.grid && checked && !mirroring {
+                self.live_tile(ui, id, visible);
             }
-            if primary(ui, "Save preferences").clicked() {
-                self.notice = self
-                    .settings
-                    .save()
-                    .map(|_| "Preferences saved".into())
-                    .unwrap_or_else(|e| e.to_string());
+            ui.add_enabled_ui(online, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_enabled_ui(!mirroring, |ui| {
+                        ui.horizontal(|ui| {
+                            if theme::primary(ui, icon::SCREENCAST, "Mirror").clicked() {
+                                self.mirror(id, false)
+                            }
+                            if theme::button(ui, icon::RECORD, "Record")
+                                .on_hover_text("Mirror and save an MP4")
+                                .clicked()
+                            {
+                                self.mirror(id, true)
+                            }
+                        });
+                    });
+                    if theme::button(ui, icon::WRENCH, "Tools").clicked() {
+                        self.selected = HashSet::from([id.clone()]);
+                        self.tab = Tab::Tools;
+                    }
+                });
+                if mirroring {
+                    theme::muted(
+                        ui,
+                        "In mirror: Left Alt+O screen off, Left Alt+Shift+O screen on, Left Alt+R rotate",
+                    );
+                }
+            });
+        }));
+    }
+    fn live_tile(&mut self, ui: &mut Ui, id: &String, visible: &mut HashSet<String>) {
+        let p = pal(ui);
+        let (r, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 320.), Sense::hover());
+        if !ui.is_rect_visible(r) || ui.ctx().input(|i| i.viewport().minimized == Some(true)) {
+            theme::muted(ui, "Paused");
+            return;
+        }
+        visible.insert(id.clone());
+        let s = self.streams.entry(id.clone()).or_insert_with(|| Stream {
+            session: preview::Preview::start(id.clone(), ui.ctx().clone(), self.settings.gpu),
+            texture: None,
+        });
+        if let Some(frame) = s.session.frame() {
+            if let Some(t) = &mut s.texture {
+                t.set(frame, TextureOptions::LINEAR)
+            } else {
+                s.texture = Some(ui.ctx().load_texture(id, frame, TextureOptions::LINEAR));
+            }
+        }
+        ui.painter().rect_filled(r, theme::RADIUS, p.console);
+        if let Some(t) = &s.texture {
+            ui.painter().image(
+                t.id(),
+                Rect::from_center_size(r.center(), vec2(180., 320.)),
+                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                Color32::WHITE,
+            );
+        }
+        theme::meta(ui, icon::BROADCAST, &s.session.status());
+    }
+    fn settings_ui(&mut self, ui: &mut Ui) {
+        theme::panel(ui, |ui| {
+            theme::section(ui, icon::PALETTE, "Appearance", "");
+            if theme::segmented(
+                ui,
+                &mut self.settings.theme,
+                &[
+                    (theme::Mode::System, icon::DESKTOP, "System"),
+                    (theme::Mode::Light, icon::SUN, "Light"),
+                    (theme::Mode::Dark, icon::MOON, "Dark"),
+                ],
+            ) {
+                self.settings.theme.apply(ui.ctx());
             }
         });
+        theme::panel(ui, |ui| {
+            theme::section(
+                ui,
+                icon::MONITOR_PLAY,
+                "Mirror profile",
+                "Applies to new windows. Size is the longest edge in pixels.",
+            );
+            self.profiles(ui);
+            ui.add_space(4.);
+            ui.horizontal(|ui| {
+                ui.label("Codec");
+                let mut codec = ["h264", "h265", "av1"]
+                    .into_iter()
+                    .find(|c| *c == self.settings.codec)
+                    .unwrap_or("");
+                if theme::segmented(
+                    ui,
+                    &mut codec,
+                    &[
+                        ("h264", "", "H.264"),
+                        ("h265", "", "H.265"),
+                        ("av1", "", "AV1"),
+                    ],
+                ) {
+                    self.settings.codec = codec.into();
+                }
+            });
+            ui.add_space(4.);
+            theme::toggle(ui, &mut self.settings.audio, "Stream audio", "");
+            theme::toggle(ui, &mut self.settings.top, "Keep mirror windows on top", "");
+            theme::toggle(
+                ui,
+                &mut self.settings.gpu,
+                "Decode grid previews on the GPU",
+                "Tries D3D11VA and falls back to the CPU.",
+            );
+        });
+        theme::panel(ui, |ui| {
+            theme::section(ui, icon::APP_WINDOW, "Closing the window", "");
+            self.settings.on_close.ui(ui);
+        });
+        theme::panel(ui, |ui| {
+            theme::section(
+                ui,
+                icon::TAG,
+                "Names and groups",
+                "Search for a group on Devices, then choose Select visible.",
+            );
+            if self.devices.is_empty() {
+                theme::muted(ui, "Connected devices appear here.");
+            }
+            for d in &self.devices {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_sized(
+                        [150., 32.],
+                        Label::new(if d.model.is_empty() {
+                            &d.serial
+                        } else {
+                            &d.model
+                        })
+                        .truncate()
+                        .halign(Align::LEFT),
+                    )
+                    .on_hover_text(&d.serial);
+                    for (map, hint) in [
+                        (&mut self.settings.aliases, "Name"),
+                        (&mut self.settings.groups, "Group"),
+                    ] {
+                        let mut text = map.get(&d.serial).cloned().unwrap_or_default();
+                        if ui.add(theme::input(&mut text, hint, 140.)).changed() {
+                            map.insert(d.serial.clone(), text);
+                        }
+                    }
+                });
+            }
+        });
+    }
+    fn profiles(&mut self, ui: &mut Ui) {
+        let p = pal(ui);
+        let width = (ui.available_width() - 20.) / 3.;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.;
+            for (i, (name, size, fps, rate)) in PROFILES.into_iter().enumerate() {
+                let on = self.settings.profile == i;
+                let (rect, r) = ui.allocate_exact_size(vec2(width, 82.), Sense::click());
+                r.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, on, name));
+                if r.clicked() {
+                    self.settings.profile = i;
+                }
+                let edge = if on || r.has_focus() {
+                    p.accent
+                } else if r.hovered() {
+                    p.muted
+                } else {
+                    p.border
+                };
+                ui.painter().rect(
+                    rect,
+                    10,
+                    if on { p.accent_soft } else { p.raised },
+                    Stroke::new(if on { 1.5 } else { 1_f32 }, edge),
+                    StrokeKind::Inside,
+                );
+                let mut inner = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(rect.shrink2(vec2(12., 10.)))
+                        .layout(Layout::top_down(Align::LEFT)),
+                );
+                inner.spacing_mut().item_spacing.y = 2.;
+                for text in [
+                    theme::strong(name, 15.).color(if on { p.accent } else { p.text }),
+                    RichText::new(format!("{size} px, {fps} fps")).small(),
+                    RichText::new(format!("{rate} Mbps")).small().color(p.muted),
+                ] {
+                    inner.add(Label::new(text).truncate().selectable(false));
+                }
+            }
+        });
+    }
+    fn save(&mut self) {
+        self.notice = match self.settings.save() {
+            Ok(()) => {
+                self.saved = serde_json::to_value(&self.settings).unwrap_or_default();
+                "Preferences saved.".into()
+            }
+            Err(e) => e.to_string(),
+        };
+    }
+    fn nav(&mut self, ui: &mut Ui, tab: Tab) {
+        let p = pal(ui);
+        let on = self.tab == tab;
+        let (glyph, title, _) = tab.info();
+        let (rect, r) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::click());
+        r.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, on, title));
+        if r.clicked() {
+            self.tab = tab;
+        }
+        let fill = if on {
+            p.accent_soft
+        } else if r.hovered() {
+            p.hover
+        } else {
+            Color32::TRANSPARENT
+        };
+        let edge = if r.has_focus() { p.accent } else { fill };
+        ui.painter().rect(
+            rect,
+            theme::RADIUS,
+            fill,
+            Stroke::new(1_f32, edge),
+            StrokeKind::Inside,
+        );
+        let color = if on { p.accent } else { p.text };
+        let text = |x, size, text: RichText| {
+            let galley = WidgetText::from(text.color(color)).into_galley(
+                ui,
+                Some(TextWrapMode::Extend),
+                f32::INFINITY,
+                FontId::proportional(size),
+            );
+            let y = rect.center().y - galley.size().y / 2.;
+            ui.painter().galley(pos2(rect.left() + x, y), galley, color);
+        };
+        text(11., 19., RichText::new(glyph).size(19.));
+        text(
+            40.,
+            14.,
+            if on {
+                theme::strong(title, 14.)
+            } else {
+                RichText::new(title).size(14.)
+            },
+        );
+    }
+    fn sidebar(&mut self, ui: &mut Ui) {
+        let p = pal(ui);
+        ui.horizontal(|ui| {
+            ui.add(Image::new(&self.logo).fit_to_exact_size(vec2(38., 38.)));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.;
+                ui.label(theme::strong("AndroidTools", 16.));
+                theme::muted(ui, concat!("Version ", env!("CARGO_PKG_VERSION")));
+            });
+        });
+        ui.add_space(14.);
+        ui.spacing_mut().item_spacing.y = 4.;
+        for (group, tabs) in [
+            ("Device", &[Tab::Devices, Tab::Tools][..]),
+            ("Workspace", &[Tab::Build, Tab::Automation]),
+            ("App", &[Tab::Preferences]),
+        ] {
+            ui.add_space(8.);
+            ui.label(theme::strong(group, 12.).color(p.muted));
+            for tab in tabs {
+                self.nav(ui, *tab);
+            }
+        }
+        ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+            let dark = ui.visuals().dark_mode;
+            let (glyph, label, next) = if dark {
+                (icon::SUN, "Light theme", theme::Mode::Light)
+            } else {
+                (icon::MOON, "Dark theme", theme::Mode::Dark)
+            };
+            if theme::button(ui, glyph, label).clicked() {
+                self.settings.theme = next;
+                next.apply(ui.ctx());
+                // Persist only the theme: other edits wait for Save preferences.
+                let mut saved = self.saved.clone();
+                saved["theme"] = serde_json::to_value(next).unwrap_or_default();
+                if let Ok(settings) = serde_json::from_value::<Settings>(saved.clone()) {
+                    match settings.save() {
+                        Ok(()) => self.saved = saved,
+                        Err(e) => self.notice = e.to_string(),
+                    }
+                }
+            }
+        });
+    }
+    fn header(&mut self, ui: &mut Ui) {
+        let (_, title, hint) = self.tab.info();
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.;
+                ui.label(theme::strong(title, 24.));
+                theme::muted(ui, hint);
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.tab == Tab::Preferences {
+                    let changed =
+                        serde_json::to_value(&self.settings).is_ok_and(|v| v != self.saved);
+                    ui.add_enabled_ui(changed, |ui| {
+                        if theme::primary(ui, icon::FLOPPY_DISK, "Save preferences").clicked() {
+                            self.save();
+                        }
+                    });
+                } else if self.tab == Tab::Devices {
+                    theme::pill(
+                        ui,
+                        Tone::Neutral,
+                        &format!("{} profile", PROFILES[self.settings.profile].0),
+                    )
+                    .on_hover_text("Change it in Preferences");
+                }
+            });
+        });
+        ui.add_space(8.);
+    }
+    fn footer(&mut self, ui: &mut Ui) {
+        if self.tab == Tab::Devices {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(theme::strong(
+                    format!("{}  Wireless ADB", icon::WIFI_HIGH),
+                    14.,
+                ));
+                ui.add(theme::input(&mut self.address, "IP:port", 130.));
+                if theme::button_if(ui, self.connection.is_none(), icon::PLUGS, "Connect")
+                    .on_hover_text("Use the port shown after pairing")
+                    .clicked()
+                {
+                    self.connect(ui.ctx().clone())
+                }
+                if theme::button(ui, icon::QR_CODE, "Pair device").clicked() {
+                    self.pairing.open = true;
+                }
+            });
+        }
+        theme::meta(ui, icon::INFO, &self.notice);
     }
 }
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.sync(ctx);
-        self.build.sync(ctx, self.tab == 4);
+        self.build.sync(ctx, self.tab == Tab::Build);
         if self.pairing.open && ctx.input(|i| i.viewport().close_requested()) {
             self.pairing.close();
         }
@@ -619,105 +959,46 @@ impl eframe::App for App {
             self.streams.clear();
             return;
         }
+        #[cfg(debug_assertions)]
+        demo::step(self, ctx);
+        let p = theme::pal_ctx(ctx);
         SidePanel::left("nav")
             .resizable(false)
-            .exact_width(184.)
-            .frame(Frame::new().fill(INK).inner_margin(16))
-            .show(ctx, |ui| {
-                ui.add_space(14.);
-                ui.label(
-                    RichText::new("AndroidTools")
-                        .size(16.)
-                        .strong()
-                        .color(Color32::WHITE),
-                );
-                ui.colored_label(Color32::from_rgb(117, 220, 197), "NATIVE   /   0.1");
-                ui.add_space(28.);
-                for (i, title) in ["Devices", "Tools", "AI Automation", "Preferences", "Build & Logs"]
-                    .iter()
-                    .enumerate()
-                {
-                    let fill = if self.tab == i { TEAL } else { INK };
-                    if ui
-                        .add_sized(
-                            [ui.available_width(), 40.],
-                            Button::new(RichText::new(*title).color(Color32::WHITE).strong())
-                                .fill(fill),
-                        )
-                        .clicked()
-                    {
-                        self.tab = i;
-                    }
-                }
-                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                    ui.colored_label(
-                        Color32::LIGHT_GRAY,
-                        format!("{} mirroring", self.mirrors.len()),
-                    );
-                    ui.colored_label(Color32::WHITE, format!("{} selected", self.selected.len()));
-                });
-            });
+            .exact_width(212.)
+            .frame(Frame::new().fill(p.side).inner_margin(14))
+            .show(ctx, |ui| self.sidebar(ui));
         TopBottomPanel::bottom("status")
-            .frame(Frame::new().fill(Color32::WHITE).inner_margin(12))
-            .show(ctx, |ui| {
-                if self.tab == 0 {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Wireless ADB");
-                        ui.add(
-                            TextEdit::singleline(&mut self.address)
-                                .hint_text("IP:port")
-                                .desired_width(185.),
-                        );
-                        if ui
-                            .add_enabled(self.connection.is_none(), Button::new("Connect"))
-                            .clicked()
-                        {
-                            self.connect(ctx.clone())
-                        }
-                        if primary(ui, "Pair device").clicked() {
-                            self.pairing.open = true;
-                        }
-                        ui.small("Connect uses the port shown after pairing.");
-                    });
-                }
-                ui.colored_label(MUTED, &self.notice);
-            });
+            .frame(
+                Frame::new()
+                    .fill(p.side)
+                    .inner_margin(Margin::symmetric(24, 10)),
+            )
+            .show(ctx, |ui| self.footer(ui));
         CentralPanel::default()
-            .frame(Frame::new().fill(BG).inner_margin(24))
+            .frame(Frame::new().fill(p.bg).inner_margin(Margin {
+                left: 24,
+                right: 24,
+                top: 18,
+                bottom: 8,
+            }))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(
-                            ["Devices", "Device tools", "AI Automation", "Preferences", "Build & Logs"][self.tab],
-                        )
-                        .size(28.)
-                        .strong(),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.colored_label(
-                            TEAL,
-                            format!(
-                                "{}   /   {} online",
-                                PROFILES[self.settings.profile].0,
-                                self.devices.iter().filter(|d| d.state == "device").count()
-                            ),
-                        );
-                    });
-                });
-                ui.add_space(8.);
+                self.header(ui);
                 match self.tab {
-                    0 => self.devices_ui(ui),
-                    1 => {
+                    Tab::Devices => self.devices_ui(ui),
+                    Tab::Tools => {
                         let mut ids = self.selected.iter().cloned().collect::<Vec<_>>();
                         ids.sort();
                         ScrollArea::vertical()
                             .id_salt("tools-scroll")
+                            .auto_shrink([false, false])
                             .show(ui, |ui| self.actions.ui(ui, &ids));
                     }
-                    2 => self.dashboard.ui(ui, &self.devices),
-                    4 => self.build.ui(ui),
-                    _ => {
-                        ScrollArea::vertical().show(ui, |ui| self.settings_ui(ui));
+                    Tab::Automation => self.dashboard.ui(ui, &self.devices),
+                    Tab::Build => self.build.ui(ui),
+                    Tab::Preferences => {
+                        ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| self.settings_ui(ui));
                     }
                 }
             });
@@ -730,12 +1011,22 @@ fn main() -> eframe::Result {
         let result = android_tools::jobs::worker(&serde_json::json!({"job":args.next()}));
         std::process::exit(if result.is_ok_and(|v| v["ok"] != false) { 0 } else { 1 });
     }
+    #[cfg(debug_assertions)]
+    demo::isolate();
+    #[cfg(debug_assertions)]
+    let size = demo::size();
+    #[cfg(not(debug_assertions))]
+    let size = [1160., 780.];
     let result = eframe::run_native(
         "AndroidTools",
         eframe::NativeOptions {
             viewport: ViewportBuilder::default()
-                .with_inner_size([1080., 720.])
-                .with_min_inner_size([780., 550.]),
+                .with_inner_size(size)
+                .with_min_inner_size([780., 550.])
+                .with_icon(
+                    eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png"))
+                        .expect("bundled logo"),
+                ),
             ..Default::default()
         },
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
