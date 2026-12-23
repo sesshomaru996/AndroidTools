@@ -1,5 +1,7 @@
 # Build projects
 
+The examples use `atools`, found in the packaged directory. `ras` accepts the same commands, and the `android_tools_unified` MCP server offers the same tools and arguments.
+
 Run in a **trusted** project or pass `--project PATH`. Use `--plan` before a new build recipe. The wrapper, plugins, toolchain and project scripts execute with the current user's permissions. Deep inspection also runs Gradle.
 
 ```powershell

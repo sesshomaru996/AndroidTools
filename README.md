@@ -23,17 +23,62 @@ $ras = (Resolve-Path .\dist\AndroidTools\ras.exe).Path
 & $ras --help
 ```
 
-The script builds `dist/AndroidTools` and `dist/AndroidTools-win64.zip`, including the pinned official scrcpy 5.1 Windows bundle, FFmpeg, and the UI inspector helper. With `-InstallCodex`, it also installs both skills (`android-build` and `rust-android-scrcpy`) in the current user's `~/.agents/skills` and registers the combined `android_tools_unified` MCP server. Omit `-InstallCodex` for only the portable package. Close older MCP hosts or the GUI if Windows is locking the executables before replacing them. Start a new AI session to discover the server and skills. Do not move the executable after registration. For another MCP client, use the absolute executable:
+The script builds `dist/AndroidTools` and `dist/AndroidTools-win64.zip`, including the pinned official scrcpy 5.1 Windows bundle, FFmpeg, and the UI inspector helper. With `-InstallCodex`, it also installs both skills (`android-build` and `rust-android-scrcpy`) in the current user's `~/.agents/skills` and registers the combined `android_tools_unified` MCP server. Omit `-InstallCodex` for only the portable package. Close older MCP hosts or the GUI if Windows is locking the executables before replacing them. Start a new AI session to discover the server and skills. Do not move the executable after registration. For Claude Code and agy, see [Register with AI clients](#register-with-ai-clients).
+
+If active sessions are still using the old package, build into a separate directory without interrupting them: `pwsh -NoProfile -File .\scripts\package.ps1 -OutputDirectory dist/AndroidTools-Unified`. The archive uses the selected directory name; a relative output directory is resolved from the repository root. Launch the GUI and register MCP from the directory you actually package.
+
+For full app bundle validation, also place the official `bundletool-all.jar` beside the executables. The packaging script does not include it.
+
+## Register with AI clients
+
+This repository is the only source needed for both build and device work. Register one MCP server, `android_tools_unified`, which runs `ras.exe mcp --stdio`, and copy both skills:
+
+| Client | MCP configuration | Skills directory |
+|---|---|---|
+| Codex | `~/.codex/config.toml` | `~/.agents/skills` |
+| Claude Code | user scope in `~/.claude.json` | `~/.claude/skills` |
+| agy (Antigravity CLI) | `~/.gemini/config/mcp_config.json` | `~/.gemini/config/skills` |
+
+Run from the repository root, for the clients you use. Set `$dist` to the directory you packaged:
+
+```powershell
+$dist = (Resolve-Path .\dist\AndroidTools).Path
+$ras = Join-Path $dist 'ras.exe'
+codex mcp add android_tools_unified '--' $ras mcp --stdio
+claude mcp add --scope user android_tools_unified '--' $ras mcp --stdio
+agy mcp add android_tools_unified '--' $ras mcp --stdio
+foreach ($skills in "$HOME\.agents\skills", "$HOME\.claude\skills", "$HOME\.gemini\config\skills") {
+    New-Item -ItemType Directory -Force $skills | Out-Null
+    Copy-Item .\skills\android-build, .\scrcpy\skills\rust-android-scrcpy -Destination $skills -Recurse -Force
+}
+```
+
+`package.ps1 -InstallCodex` performs the Codex part only. For Codex, also add `tool_timeout_sec = 180` under `[mcp_servers.android_tools_unified]` so that long waits and workflows are not cut off. Keep the quotes around `'--'`: PowerShell otherwise drops it when a client is installed as a `.ps1` script. For any other MCP client, use the absolute executable:
 
 ```json
 {"mcpServers":{"android_tools_unified":{"command":"D:/Tools/AndroidTools/ras.exe","args":["mcp","--stdio"]}}}
 ```
 
-If active sessions are still using the old package, build into a separate directory without interrupting them: `pwsh -NoProfile -File .\scripts\package.ps1 -OutputDirectory dist/AndroidTools-Unified`. The archive uses the selected directory name; a relative output directory is resolved from the repository root. Launch the GUI and register MCP from the directory you actually package.
+Check the registration with `codex mcp get android_tools_unified`, `claude mcp get android_tools_unified` or `agy mcp list`, then start a new session. The server should list 21 tools.
 
-Copy [the build skill](skills/android-build) and [the device skill](scrcpy/skills/rust-android-scrcpy) into that client's skill directory if supported. See [installation prompt](docs/install-prompt.md). To remove registration, use `codex mcp remove android_tools_unified`; the skills and job history are separate local files.
+### Replace the separate installations
 
-The existing `android_tools` registration (atools) can stay in place for build-only automation. Existing RustAndroidScrcpy CLI commands still work in the new `ras.exe`; the `rust_android_scrcpy` server name also remains valid if you point it to this executable. The new unified registration does not modify or remove older entries. To use only one server after confirming the combined server works, remove the redundant `android_tools` and `rust_android_scrcpy` registrations with `codex mcp remove <name>`.
+Earlier setups registered `android_tools` (`atools.exe`, build only) and `rust_android_scrcpy` (`ras.exe` from the separate RustAndroidScrcpy repository). Both are redundant once `android_tools_unified` works. Remove them from each client:
+
+```powershell
+codex mcp remove android_tools; codex mcp remove rust_android_scrcpy
+claude mcp remove --scope user android_tools; claude mcp remove --scope user rust_android_scrcpy
+agy mcp remove android_tools; agy mcp remove rust_android_scrcpy
+```
+
+- Update global instruction files such as `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` if they name the old servers or paths.
+- Tool names stay the same with one exception: Gradle logs are `build_logs` in the unified server, because `logs` is device Logcat.
+- Build history and device data stay in `%LOCALAPPDATA%\AndroidTools` and `%LOCALAPPDATA%\RustAndroidScrcpy`. Both old and new executables use these directories.
+- Sessions that were already open keep running the old executables until they are closed.
+
+### Update or remove
+
+After pulling changes, package again and repeat the skill copy. MCP needs registering again only if the executable path changes. To uninstall, run `mcp remove android_tools_unified` in each client and delete the two skill folders; job history is kept.
 
 ## Usage
 

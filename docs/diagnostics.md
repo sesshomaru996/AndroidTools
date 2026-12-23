@@ -10,7 +10,9 @@ atools logs JOB --task :app:compileDebugKotlin --context 3
 atools logs JOB --detail full --offset 99 --limit 20 --max-bytes 4096
 ```
 
-MCP example: tool `logs`, arguments `{"job":"JOB","since":"previous","context":2}`.
+In the unified MCP server and the `ras` CLI this tool is named `build_logs`; `logs` there is device Logcat.
+
+MCP example: tool `build_logs`, arguments `{"job":"JOB","since":"previous","context":2}`.
 
 - `summary` (default) shows up to five error groups and the total warning count. `normal` also shows warning groups. Error and warning counts are recognized line occurrences, **not** distinct defects. Group counts include repeated messages. For unrecognized failures, inspect the log around the reported line.
 - `since` accepts a comparable job ID or `previous`. Delta counts distinct groups (including warnings) keyed by task, category and redacted diagnostic text. A source line change can therefore produce one resolved group and one new group. New groups are prioritized within severity. At 10,000 groups, check `group_limit_reached` before interpreting a delta.

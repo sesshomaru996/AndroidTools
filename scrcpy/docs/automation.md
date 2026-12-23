@@ -33,13 +33,13 @@ args = ["mcp", "--stdio"]
 tool_timeout_sec = 180
 ```
 
-For Claude Code or Gemini CLI, merge this into the existing JSON configuration:
+For commands covering Codex, Claude Code and agy, see [Register with AI clients](../../README.md#register-with-ai-clients). For other JSON-based clients, merge this into the existing JSON configuration:
 
 ```json
 {"mcpServers":{"android_tools_unified":{"command":"D:/Tools/AndroidTools/ras.exe","args":["mcp","--stdio"]}}}
 ```
 
-The [rust-android-scrcpy skill](../skills/rust-android-scrcpy/SKILL.md) works independently of MCP. Copy the entire skill folder into the client's skills directory, for example `$HOME\.agents\skills\rust-android-scrcpy` for Codex. There is no need to load all the documentation at the start of a session.
+The [rust-android-scrcpy skill](../skills/rust-android-scrcpy/SKILL.md) works independently of MCP. Copy the entire skill folder into the client's skills directory, for example `$HOME\.agents\skills\rust-android-scrcpy` for Codex or `$HOME\.claude\skills\rust-android-scrcpy` for Claude Code. There is no need to load all the documentation at the start of a session.
 
 STDIO is the default. Use one process per client.
 
@@ -87,4 +87,4 @@ $env:RAS_PROFILE = 'developer'
 
 ## Integration test
 
-After packaging, run `python scripts/test-mcp.py 192.168.1.130` from the repository with the device unlocked and a standard Android UI visible. The test checks the current app, snapshots, lease behavior across two clients, images, logs, reports, and pagination. It does not tap the screen or install apps, but saves evidence locally. Python is only needed for this test.
+After packaging, run `python scrcpy/scripts/test-mcp.py 192.168.1.130` from the repository root (add `--exe PATH` if you packaged to another directory) with the device unlocked and a standard Android UI visible. The test checks the current app, snapshots, lease behavior across two clients, images, logs, reports, and pagination. It does not tap the screen or install apps, but saves evidence locally. Python is only needed for this test.

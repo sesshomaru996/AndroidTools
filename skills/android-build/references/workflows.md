@@ -1,6 +1,6 @@
 # Examples (MCP tool and arguments)
 
-Use the actual absolute path in place of D:/src/App. These examples show the unified MCP (`build_logs`); for the legacy build-only MCP use `logs` instead.
+Use the actual absolute path in place of D:/src/App.
 
     inspect {"project":"D:/src/App"}
     inspect {"project":"D:/src/App","deep":true,"offline":true}

@@ -75,7 +75,7 @@ Android allows only one UiAutomation service to take control at a time. The help
 .\ras.exe session --action inspector_stop
 ```
 
-When developing from source, run `./scripts/build-inspector.ps1` to create `target/ras-inspector.jar` for `cargo run --bin ras`. The packaging script already performs this step. To benchmark the portable build, keep the device on a static screen and run `python scripts/test-mcp.py 192.168.1.130 --benchmark` from the repository. The benchmark checks that content and refs match and measures startup separately from the next 10 reads. It measures MCP tool call times, not model response times.
+When developing from source, run `./scrcpy/scripts/build-inspector.ps1` from the repository root to create `target/ras-inspector.jar` for `cargo run --bin ras`. The packaging script already performs this step. To benchmark the portable build, keep the device on a static screen and run `python scrcpy/scripts/test-mcp.py 192.168.1.130 --benchmark` from there. The benchmark checks that content and refs match and measures startup separately from the next 10 reads. It measures MCP tool call times, not model response times.
 
 ## Additional options
 
