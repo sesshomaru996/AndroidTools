@@ -76,6 +76,13 @@ agy mcp remove android_tools; agy mcp remove rust_android_scrcpy
 - Build history and device data stay in `%LOCALAPPDATA%\AndroidTools` and `%LOCALAPPDATA%\RustAndroidScrcpy`. Both old and new executables use these directories.
 - Sessions that were already open keep running the old executables until they are closed.
 
+### Repackaging an existing installation (read this first, AI agents included)
+
+- Package into the directory the clients are registered with, or they keep running the old build. Read it from `claude mcp get android_tools_unified` or `codex mcp get android_tools_unified`. The script default is `dist/AndroidTools`, so for a registration under `dist/AndroidTools-Unified` run `pwsh -NoProfile -File .\scripts\package.ps1 -OutputDirectory dist/AndroidTools-Unified`.
+- The script requires PowerShell 7.2+ (`pwsh`). Windows PowerShell 5.1 cannot run it. Check with `Get-Command pwsh` and install PowerShell 7 if it is missing.
+- Open AI sessions and the GUI lock the executables in that directory. Close them before packaging, or package into a new directory and register MCP again with that path. Do not kill processes you did not start without asking.
+- Copy both skills to every client again afterwards, as shown above.
+
 ### Update or remove
 
 After pulling changes, package again and repeat the skill copy. MCP needs registering again only if the executable path changes. To uninstall, run `mcp remove android_tools_unified` in each client and delete the two skill folders; job history is kept.
