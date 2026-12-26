@@ -13,8 +13,8 @@ if (!$android -or !$d8) { throw 'Android SDK platform 34+ and build-tools requir
 Push-Location (Join-Path $PSScriptRoot '../..')
 try {
     New-Item -ItemType Directory -Force target/inspector | Out-Null
-    & $javac -encoding UTF-8 --release 8 -cp $android.FullName -d target/inspector scrcpy/android/RasInspector.java
+    & $javac -encoding UTF-8 --release 8 -cp $android.FullName -d target/inspector scrcpy/android/RasInspector.java scrcpy/android/RasClipboard.java
     if ($LASTEXITCODE) { throw 'Inspector compilation failed' }
-    & $d8.FullName --min-api 26 --lib $android.FullName --output target/ras-inspector.jar target/inspector/RasInspector.class
+    & $d8.FullName --min-api 26 --lib $android.FullName --output target/ras-inspector.jar target/inspector/RasInspector.class target/inspector/RasClipboard.class
     if ($LASTEXITCODE) { throw 'Inspector dex build failed' }
 } finally { Pop-Location }

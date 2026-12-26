@@ -1,3 +1,4 @@
+mod management;
 use crate::theme::{self, icon, Tone};
 use eframe::egui::{self, vec2, Align, Button, Label, Layout, RichText, ScrollArea, Ui};
 use std::{
@@ -26,6 +27,7 @@ enum JobResult {
     Message(String),
     Files(String, Vec<RemoteEntry>, String),
     Apps(Vec<String>),
+    Removed(String),
 }
 
 type TaskResult = Result<JobResult, String>;
@@ -38,6 +40,7 @@ pub struct Actions {
     entries: Vec<RemoteEntry>,
     selected_file: Option<String>,
     packages: Vec<String>,
+    manager: management::Manager,
     app_filter: String,
     shell_command: String,
     output: String,
@@ -55,6 +58,7 @@ impl Default for Actions {
             entries: Vec::new(),
             selected_file: None,
             packages: Vec::new(),
+            manager: Default::default(),
             app_filter: String::new(),
             shell_command: String::new(),
             output: String::new(),
@@ -117,6 +121,7 @@ impl Actions {
             self.path_input = self.remote_dir.clone();
             self.entries.clear();
             self.selected_file = None;
+            self.manager = Default::default();
             self.packages.clear();
             self.output.clear();
         }
@@ -225,8 +230,7 @@ impl Actions {
                     .clicked()
                 {
                     if let Some(name) = self.selected_file.clone() {
-                        if let Some(path) =
-                            rfd::FileDialog::new().set_file_name(&name).save_file()
+                        if let Some(path) = rfd::FileDialog::new().set_file_name(&name).save_file()
                         {
                             let from = remote_join(&self.remote_dir, &name);
                             self.start(ui, "Downloading file…", move |serial| {
@@ -286,18 +290,13 @@ impl Actions {
             theme::section(ui, icon::SQUARES_FOUR, "Installed apps", "");
             ui.horizontal_wrapped(|ui| {
                 if theme::button(ui, icon::ARROWS_CLOCKWISE, "Refresh apps").clicked() {
-                    self.start(ui, "Loading installed apps…", |serial| {
-                        let output = shell(&serial, "pm list packages -3")?;
-                        let mut packages: Vec<_> = output
-                            .lines()
-                            .filter_map(|line| {
-                                line.trim().strip_prefix("package:").map(str::to_owned)
-                            })
-                            .collect();
-                        packages.sort();
-                        Ok(JobResult::Apps(packages))
-                    });
+                    self.refresh_apps(ui);
                 }
+                if theme::check(ui, true, &mut self.manager.system, "Include system").changed() {
+                    self.packages.clear();
+                    self.refresh_apps(ui);
+                }
+                ui.label("Include system");
                 let single = theme::primary(ui, icon::PACKAGE, "Install APK…").clicked();
                 let batch = serials.len() > 1
                     && theme::button(
@@ -338,14 +337,15 @@ impl Actions {
                 theme::pill(ui, Tone::Neutral, &format!("{} apps", self.packages.len()));
             });
             let mut launch = None;
+            let mut selected = None;
             let filter = self.app_filter.to_lowercase();
             ScrollArea::vertical()
                 .id_salt("tools-apps")
-                .max_height(350.0)
+                .max_height(240.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     if self.packages.is_empty() {
-                        theme::muted(ui, "Refresh the list to find user-installed apps.");
+                        theme::muted(ui, "Refresh the list to find apps.");
                     }
                     let accent = theme::pal(ui).accent;
                     for package in self
@@ -359,6 +359,9 @@ impl Actions {
                                 if theme::button(ui, icon::PLAY, "Launch").clicked() {
                                     launch = Some(package.clone());
                                 }
+                                if theme::button(ui, icon::PACKAGE, "Manage").clicked() {
+                                    selected = Some(package.clone());
+                                }
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                     ui.add(Label::new(package).truncate());
                                 });
@@ -366,6 +369,9 @@ impl Actions {
                         });
                     }
                 });
+            if let Some(package) = selected {
+                self.manager.select(package);
+            }
             if let Some(package) = launch {
                 self.start(ui, "Launching app…", move |serial| {
                     shell(
@@ -379,9 +385,12 @@ impl Actions {
                 });
             }
         });
+        self.manage_ui(ui);
     }
 
     fn controls_ui(&mut self, ui: &mut Ui, serials: &[String]) {
+        self.transfer_ui(ui, serials);
+        self.shizuku_ui(ui);
         theme::panel(ui, |ui| {
             theme::section(ui, icon::GAME_CONTROLLER, "Device controls", "");
             let groups: [(&str, &[(&str, &str, &str)]); 4] = [
@@ -417,8 +426,8 @@ impl Actions {
                 theme::muted(ui, group);
                 ui.horizontal_wrapped(|ui| {
                     for &(glyph, label, keycode) in keys {
-                        let key = Button::new(format!("{glyph}  {label}"))
-                            .min_size(vec2(140.0, 36.0));
+                        let key =
+                            Button::new(format!("{glyph}  {label}")).min_size(vec2(140.0, 36.0));
                         if ui.add(key).clicked() {
                             self.start(ui, "Sending key…", move |serial| {
                                 shell(&serial, &format!("input keyevent {keycode}"))
@@ -489,9 +498,7 @@ impl Actions {
             );
             let filled = !self.shell_command.trim().is_empty();
             let run_command = ui
-                .add_enabled_ui(filled, |ui| {
-                    theme::primary(ui, icon::PLAY, "Run command")
-                })
+                .add_enabled_ui(filled, |ui| theme::primary(ui, icon::PLAY, "Run command"))
                 .inner;
             if run_command.clicked() {
                 let command = self.shell_command.clone();
@@ -556,8 +563,13 @@ impl Actions {
                 self.entries = entries;
                 self.selected_file = None;
             }
+            Ok(JobResult::Removed(package)) => {
+                self.packages.retain(|name| name != &package);
+                self.manager.select(String::new());
+                self.output = format!("Uninstalled {package} for user 0.");
+            }
             Ok(JobResult::Apps(packages)) => {
-                self.output = format!("Found {} user-installed apps.", packages.len());
+                self.output = format!("Found {} apps.", packages.len());
                 self.packages = packages;
             }
             Err(message) => self.output = message,
@@ -586,9 +598,14 @@ impl Actions {
                 directory,
             })
             .into();
-        self.packages = ["com.example.shop", "com.example.shop.debug", "org.sample.notes"]
-            .map(String::from)
-            .into();
+        self.manager.select("com.example.shop".into());
+        self.packages = [
+            "com.example.shop",
+            "com.example.shop.debug",
+            "org.sample.notes",
+        ]
+        .map(String::from)
+        .into();
     }
 }
 

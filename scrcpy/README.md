@@ -53,3 +53,9 @@ The portable package is `dist/AndroidTools-win64.zip`. The `live_preview` test r
 - [scrcpy 5.1](https://github.com/Genymobile/scrcpy/releases/tag/v5.1): The official Windows bundle provides ADB, SDL, and the FFmpeg libraries. See `tools/LICENSE.txt`.
 - The live grid uses the [Gyan Essentials build](https://www.gyan.dev/ffmpeg/builds/) of the [FFmpeg](https://ffmpeg.org/) CLI. See `tools/FFmpeg-LICENSE.txt`. The package is for local use; the source bundle and license notices for redistribution have not been prepared.
 - This project uses [Escrcpy](https://github.com/viarotel-org/escrcpy) as a feature reference and is not an official Escrcpy release.
+
+## App management and clipboard
+
+- **Device tools → Apps → Manage** targets Android user 0. Include system packages only when needed. Disabling a core package can break Android. Uninstall removes the package for that user, not from the system partition. **Permissions** reports permission details in Output. Enter a full name such as `android.permission.CAMERA` to grant or revoke a declared runtime permission. Android may reject restricted permissions.
+- **Controls → Shizuku / Shizuku Next** starts an installed manager's native starter or legacy start.sh. Open the manager first, enter its package if different from the default, and verify service status in the manager. Use only trusted managers. For other starter layouts use the manager's own command in Shell without the adb shell prefix.
+- **Controls → Clipboard** copies text once, replacing the destination clipboard. For Android-to-Android transfers select the source at the top and a separate destination; the Windows clipboard is untouched. Requires the matching tools/ras-inspector.jar (build with scrcpy/scripts/build-inspector.ps1), Android 8+ and shell clipboard access. ROM restrictions and secondary profiles can prevent access.
