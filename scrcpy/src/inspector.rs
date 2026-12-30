@@ -279,6 +279,181 @@ fn select<'a>(nodes: &'a [Node], args: &Value) -> Output<Option<&'a Node>> {
     Ok(first)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectorKind {
+    #[default]
+    ResourceId,
+    Description,
+    Text,
+    ClassPath,
+}
+
+impl SelectorKind {
+    pub fn attribute(self) -> &'static str {
+        match self {
+            Self::ResourceId => "resource-id",
+            Self::Description => "content-desc",
+            Self::Text => "text",
+            Self::ClassPath => "class-path",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Selector {
+    pub kind: SelectorKind,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub package: String,
+}
+
+// A structural fallback is intentionally limited to controls, never a generic
+// container or an ordinal in a list. Identical paths must remain ambiguous.
+fn class_path(nodes: &[Node], index: usize) -> Option<String> {
+    let node = &nodes[index];
+    if !(node.flag("clickable") || node.flag("checkable"))
+        || node.get("class").is_empty()
+        || node.flag("password")
+    {
+        return None;
+    }
+    let mut path = vec![node.get("class")];
+    let mut depth = node.depth;
+    for parent in nodes[..index].iter().rev() {
+        if depth == 0 || path.len() >= 4 {
+            break;
+        }
+        if parent.depth < depth {
+            if parent.depth + 1 != depth || parent.get("class").is_empty() {
+                return None;
+            }
+            path.push(parent.get("class"));
+            depth = parent.depth;
+        }
+    }
+    path.reverse();
+    Some(path.join("/"))
+}
+
+fn match_selector<'a>(nodes: &'a [Node], selector: &Selector) -> Output<Option<&'a Node>> {
+    let mut matches = nodes
+        .iter()
+        .enumerate()
+        .filter(|(i, n)| {
+            n.get("enabled") != "false"
+                && if selector.kind == SelectorKind::ClassPath {
+                    class_path(nodes, *i).as_deref() == Some(selector.value.as_str())
+                } else {
+                    n.get(selector.kind.attribute()) == selector.value
+                }
+                && (selector.package.is_empty() || n.get("package") == selector.package)
+        })
+        .map(|(_, n)| n);
+    let result = matches.next();
+    if matches.next().is_some() {
+        return Err(format!(
+            "Ambiguous {} {:?}",
+            selector.kind.attribute(),
+            selector.value
+        ));
+    }
+    Ok(result)
+}
+
+fn selector_at(nodes: &[Node], point: [u32; 2]) -> Option<Selector> {
+    let mut candidates: Vec<_> = nodes
+        .iter()
+        .filter(|n| {
+            let [x, y, w, h] = n.rect;
+            n.get("enabled") != "false"
+                && n.get("password") != "true"
+                && (x..x + w).contains(&point[0])
+                && (y..y + h).contains(&point[1])
+        })
+        .collect();
+    // Prefer the actual control over text children, which may be translated on peers.
+    // When there is no identifiable control, a child label can still be a useful match.
+    candidates.sort_by_key(|n| {
+        (
+            !(n.flag("clickable") || n.flag("checkable")),
+            std::cmp::Reverse(n.depth),
+            u64::from(n.rect[2]) * u64::from(n.rect[3]),
+        )
+    });
+    for node in &candidates {
+        for kind in [
+            SelectorKind::ResourceId,
+            SelectorKind::Description,
+            SelectorKind::Text,
+        ] {
+            let value = node.get(kind.attribute());
+            if value.is_empty() {
+                continue;
+            }
+            let selector = Selector {
+                kind,
+                value: value.into(),
+                package: node.get("package").into(),
+            };
+            if match_selector(nodes, &selector).is_ok_and(|m| m.is_some()) {
+                return Some(selector);
+            }
+        }
+    }
+    for node in candidates {
+        if node.get("package").is_empty() {
+            continue;
+        }
+        let index = nodes.iter().position(|n| std::ptr::eq(n, node))?;
+        if let Some(value) = class_path(nodes, index) {
+            let selector = Selector {
+                kind: SelectorKind::ClassPath,
+                value,
+                package: node.get("package").into(),
+            };
+            if match_selector(nodes, &selector).is_ok_and(|m| m.is_some()) {
+                return Some(selector);
+            }
+        }
+    }
+    None
+}
+
+pub fn selector_at_point(serial: &str, point: [f32; 2]) -> Output<Option<Selector>> {
+    crate::bridge::check(serial)?;
+    let (w, h) = dimensions(serial)?;
+    if w == 0 || h == 0 {
+        return Err("Invalid display dimensions".into());
+    }
+    let point = [(point[0] * w as f32) as u32, (point[1] * h as f32) as u32];
+    let ui = screen(serial, &Value::Null)?;
+    Ok(selector_at(
+        &ui.nodes,
+        [point[0].min(w - 1), point[1].min(h - 1)],
+    ))
+}
+
+pub fn locate_selector(serial: &str, selector: &Selector) -> Output<Option<[u32; 2]>> {
+    crate::bridge::check(serial)?;
+    let ui = screen(serial, &Value::Null)?;
+    Ok(match_selector(&ui.nodes, selector)?.map(|node| {
+        let [x, y, w, h] = node.rect;
+        [x + w / 2, y + h / 2]
+    }))
+}
+
+pub fn normalize_point(serial: &str, point: [u32; 2]) -> Output<[f32; 2]> {
+    let (w, h) = dimensions(serial)?;
+    if w == 0 || h == 0 || point[0] >= w || point[1] >= h {
+        return Err("Element is outside the current display".into());
+    }
+    Ok([
+        (point[0] as f32 + 0.5) / w as f32,
+        (point[1] as f32 + 0.5) / h as f32,
+    ])
+}
+
 fn snapshot(serial: &str, args: &Value) -> Output {
     let mode = args["mode"].as_str().unwrap_or("compact");
     if mode == "visual" {
@@ -881,6 +1056,55 @@ pub fn call(serial: &str, tool: &str, args: &Value) -> Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stable_selectors_match_new_bounds_and_report_ambiguity() {
+        let hierarchy = |child: &str| {
+            format!(r#"<hierarchy><node bounds="[0,0][800,800]">{child}</node></hierarchy>"#)
+        };
+        let node = |bounds: &str, text: &str| {
+            format!(
+                r#"<node package="sample.app" enabled="true" bounds="{bounds}" text="{text}" resource-id="sample.app:id/go"/>"#
+            )
+        };
+        let source = parse("source", &hierarchy(&node("[50,50][100,100]", "Go")), false).unwrap();
+        let selector = selector_at(&source.nodes, [80, 60]).unwrap();
+        assert_eq!(selector.kind, SelectorKind::ResourceId);
+        let target_node = node("[100,400][300,600]", "Weiter");
+        let target = parse("target", &hierarchy(&target_node), false).unwrap();
+        assert_eq!(
+            match_selector(&target.nodes, &selector)
+                .unwrap()
+                .unwrap()
+                .rect,
+            [100, 400, 200, 200]
+        );
+        let duplicate = parse(
+            "target",
+            &hierarchy(&format!("{target_node}{target_node}")),
+            false,
+        )
+        .unwrap();
+        assert!(match_selector(&duplicate.nodes, &selector).is_err());
+    }
+    #[test]
+    fn structural_controls_require_a_unique_path() {
+        let button =
+            r#"<node package="app" class="Button" clickable="true" bounds="[0,0][10,10]"/>"#;
+        let layout = |body: &str| {
+            format!(
+                r#"<hierarchy><node class="Row" bounds="[0,0][100,100]">{body}</node></hierarchy>"#
+            )
+        };
+        let ui = parse("a", &layout(button), false).unwrap();
+        let selector = selector_at(&ui.nodes, [3, 3]).unwrap();
+        assert_eq!(selector.kind, SelectorKind::ClassPath);
+        assert_eq!(selector.value, "Row/Button");
+        let list = parse("b", &layout(&button.repeat(2)), false).unwrap();
+        assert!(match_selector(&list.nodes, &selector).is_err());
+        assert!(selector_at(&list.nodes, [3, 3]).is_none());
+    }
+
     const XML: &str = r#"<hierarchy><node class="android.widget.Button" clickable="true" text="A &amp; B" bounds="[10,20][30,60]" resource-id="p:id/send"/><node class="android.widget.EditText" password="true" text="secret1" content-desc="secret2" bounds="[0,0][2,2]"/></hierarchy>"#;
 
     #[test]

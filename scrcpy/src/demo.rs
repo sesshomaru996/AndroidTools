@@ -45,8 +45,20 @@ pub fn isolate() {
         for (age, ok, tool, bytes, summary) in [
             (5400, true, "device", 412, "2 devices online"),
             (640, true, "snapshot", 1840, "42 nodes, com.example.shop"),
-            (95, false, "wait", 230, "Timed out waiting for text \"Order placed\""),
-            (12, true, "action", 310, "Tapped com.example.shop:id/checkout"),
+            (
+                95,
+                false,
+                "wait",
+                230,
+                "Timed out waiting for text \"Order placed\"",
+            ),
+            (
+                12,
+                true,
+                "action",
+                310,
+                "Tapped com.example.shop:id/checkout",
+            ),
         ] {
             events += &serde_json::json!({"ts":now-age,"ok":ok,"tool":tool,"session":"claude","bytes":bytes,"raw_bytes":bytes*9,"summary":summary}).to_string();
             events.push('\n');
@@ -58,21 +70,47 @@ pub fn isolate() {
 }
 
 fn sample(app: &mut App) {
-    let device = |serial: &str, state: &str, model: &str, android: &str, ip: &str, battery: &str| Device {
-        serial: serial.into(),
-        state: state.into(),
-        model: model.into(),
-        android: android.into(),
-        ip: ip.into(),
-        battery: battery.into(),
-    };
+    let device =
+        |serial: &str, state: &str, model: &str, android: &str, ip: &str, battery: &str| Device {
+            serial: serial.into(),
+            state: state.into(),
+            model: model.into(),
+            identity: serial.into(),
+            brand: model.split_whitespace().next().unwrap_or_default().into(),
+            android: android.into(),
+            ip: ip.into(),
+            battery: battery.into(),
+        };
     app.devices = vec![
-        device("R5CT10ABCDE", "device", "Galaxy S23", "15", "192.168.1.24", "87%"),
-        device("192.168.1.31:5555", "device", "Pixel 8 Pro", "16", "192.168.1.31", "46%"),
-        device("emulator-5554", "device", "sdk_gphone64_x86_64", "16", "", "100%"),
+        device(
+            "R5CT10ABCDE",
+            "device",
+            "Galaxy S23",
+            "15",
+            "192.168.1.24",
+            "87%",
+        ),
+        device(
+            "192.168.1.31:5555",
+            "device",
+            "Pixel 8 Pro",
+            "16",
+            "192.168.1.31",
+            "46%",
+        ),
+        device(
+            "emulator-5554",
+            "device",
+            "sdk_gphone64_x86_64",
+            "16",
+            "",
+            "100%",
+        ),
         device("9A271FFAZ00", "unauthorized", "", "", "", ""),
     ];
-    app.selected = ["R5CT10ABCDE", "192.168.1.31:5555"].map(String::from).into();
+    app.selected = ["R5CT10ABCDE", "192.168.1.31:5555"]
+        .map(String::from)
+        .into();
     app.settings
         .aliases
         .insert("192.168.1.31:5555".into(), "Máy kiểm thử QA".into());
@@ -123,6 +161,10 @@ pub fn step(app: &mut App, ctx: &Context) {
         13 => (Tab::Tools, Mode::Dark, "controls-"),
         14 => (Tab::Tools, Mode::Dark, "shell-"),
         15 => (Tab::Build, Mode::Light, "jobs-"),
+        16 => (Tab::Devices, Mode::Light, "wall-"),
+        17 => (Tab::Devices, Mode::Dark, "input-"),
+        18 => (Tab::Devices, Mode::Light, "macros-"),
+        19 => (Tab::Devices, Mode::Light, "bulk-"),
         _ => return ctx.send_viewport_cmd(ViewportCommand::Close),
     };
     if tick == 0 {
@@ -131,6 +173,13 @@ pub fn step(app: &mut App, ctx: &Context) {
         mode.apply(ctx);
         app.tab = tab;
         app.pairing.open = page == 10;
+        app.grid = page >= 16;
+        app.bulk.page = match page {
+            17 => Some(crate::bulk::Page::Text),
+            18 => Some(crate::bulk::Page::Macros),
+            19 => Some(crate::bulk::Page::Actions),
+            _ => None,
+        };
     }
     // After the first frame, which resets the page for a newly chosen device.
     if tick == 3 && (11..15).contains(&page) {

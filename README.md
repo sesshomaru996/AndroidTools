@@ -6,7 +6,7 @@ One Windows x64 desktop app for Android project builds, device management, mirro
 - **ras.exe:** Combined CLI and local MCP server with 21 tools for both device and build workflows. Supports stdio and authenticated loopback HTTP.
 - **atools.exe:** Compatibility CLI and stdio MCP for the original nine build tools. Existing scripts and build job data remain usable.
 
-Keep the `tools` directory beside the executables. [Device manager guide](scrcpy/README.md) covers wireless pairing, mirroring, recording, file/app management, live previews, and the AI dashboard. [Device automation reference](scrcpy/docs/automation.md) covers the 12 device tools and connection settings.
+Keep the `tools` directory beside the executables. See [Device Wall and bulk actions](scrcpy/docs/device-wall.md) for multi-device control, APK installation, macros and Build & Deploy All. [Device manager guide](scrcpy/README.md) covers wireless pairing, mirroring, recording, file/app management, live previews, and the AI dashboard. [Device automation reference](scrcpy/docs/automation.md) covers the 12 device tools and connection settings.
 
 ## Build and install
 

@@ -1,19 +1,6 @@
-#[path = "../adb_wire.rs"]
-mod adb_wire;
-#[path = "../bridge.rs"]
-mod bridge;
-#[path = "../diagnostics.rs"]
-mod diagnostics;
-#[path = "../inspector.rs"]
-mod inspector;
+use android_device::bridge;
 #[path = "../mcp.rs"]
 mod mcp;
-#[path = "../persistent.rs"]
-mod persistent;
-#[path = "../state.rs"]
-mod state;
-#[path = "../workflow.rs"]
-mod workflow;
 
 use serde_json::{json, Value};
 use std::{

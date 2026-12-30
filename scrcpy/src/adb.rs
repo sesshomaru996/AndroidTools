@@ -12,6 +12,8 @@ pub struct Device {
     pub serial: String,
     pub state: String,
     pub model: String,
+    pub brand: String,
+    pub identity: String,
     pub android: String,
     pub ip: String,
     pub battery: String,
@@ -121,6 +123,8 @@ fn update_devices(frame: &str, cache: &mut HashMap<String, Device>) -> Vec<Devic
             serial: serial.to_owned(),
             state: state.to_owned(),
             model: String::new(),
+            identity: String::new(),
+            brand: String::new(),
             android: String::new(),
             ip: String::new(),
             battery: String::new(),
@@ -142,7 +146,7 @@ fn update_devices(frame: &str, cache: &mut HashMap<String, Device>) -> Vec<Devic
 
 fn details(mut device: Device) -> Device {
     let output = command()
-        .args(["-s", &device.serial, "shell", "getprop ro.product.model; getprop ro.build.version.release; ip -o -4 addr show wlan0; dumpsys battery"])
+        .args(["-s", &device.serial, "shell", "getprop ro.product.model; getprop ro.build.version.release; getprop ro.product.brand; getprop ro.serialno; ip -o -4 addr show wlan0; dumpsys battery"])
         .output();
     if let Ok(output) = output {
         fill_details(&mut device, &String::from_utf8_lossy(&output.stdout));
@@ -154,6 +158,14 @@ fn fill_details(device: &mut Device, output: &str) {
     let mut lines = output.lines();
     device.model = lines.next().unwrap_or_default().trim().to_owned();
     device.android = lines.next().unwrap_or_default().trim().to_owned();
+    device.brand = lines.next().unwrap_or_default().trim().to_owned();
+    let id = lines.next().unwrap_or_default().trim();
+    if !id.eq_ignore_ascii_case("unknown")
+        && id != "0123456789ABCDEF"
+        && !id.chars().all(|c| c == '0')
+    {
+        device.identity = id.to_owned();
+    }
     for line in lines {
         if let Some(address) = line
             .split_whitespace()
@@ -187,13 +199,15 @@ mod tests {
             serial: "123".into(),
             state: "device".into(),
             model: String::new(),
+            identity: String::new(),
+            brand: String::new(),
             android: String::new(),
             ip: String::new(),
             battery: String::new(),
         };
         fill_details(
             &mut device,
-            "Pixel 7\r\n14\r\n13: wlan0 inet 192.168.1.7/24 scope global\r\n  level: 87\r\n",
+            "Pixel 7\r\n14\r\nGoogle\r\n123\r\n13: wlan0 inet 192.168.1.7/24 scope global\r\n  level: 87\r\n",
         );
         assert_eq!(device.model, "Pixel 7");
         assert_eq!(device.android, "14");

@@ -42,6 +42,7 @@ try {
     $ffmpeg = (Get-Command ffmpeg.exe -CommandType Application | Select-Object -First 1).Source
     Copy-Item -LiteralPath $ffmpeg -Destination $tools -Force
     $license = Join-Path (Split-Path (Split-Path $ffmpeg)) LICENSE
+    if (!(Test-Path -LiteralPath $license)) { $license = Join-Path (Split-Path $ffmpeg) 'FFmpeg-LICENSE.txt' }
     if (Test-Path -LiteralPath $license) { Copy-Item -LiteralPath $license -Destination (Join-Path $tools 'FFmpeg-LICENSE.txt') -Force }
 
     $ras = Join-Path $out 'ras.exe'

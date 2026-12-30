@@ -1,5 +1,6 @@
 pub mod artifacts;
 pub mod bounded;
+pub use bounded::output as bounded_output;
 pub mod diagnostics;
 pub mod jobs;
 pub mod performance;

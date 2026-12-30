@@ -9,11 +9,53 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 
-const WIDTH: usize = 216;
-const HEIGHT: usize = 384;
 const VERSION: &str = "5.1";
 static NEXT_ID: AtomicU32 = AtomicU32::new(0);
 static ACTIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Profile {
+    UltraLight,
+    Farm,
+    #[default]
+    Balanced,
+    Smooth,
+    Master,
+}
+
+impl Profile {
+    pub const TILES: [Self; 4] = [Self::UltraLight, Self::Farm, Self::Balanced, Self::Smooth];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::UltraLight => "Ultra Light",
+            Self::Farm => "Farm",
+            Self::Balanced => "Balanced",
+            Self::Smooth => "Smooth",
+            Self::Master => "Master",
+        }
+    }
+
+    pub fn for_tile(self, master: bool, prioritize_master: bool) -> Self {
+        match (master, prioritize_master, self) {
+            (true, true, _) => Self::Master,
+            (false, true, Self::Smooth | Self::Master) => Self::Balanced,
+            (false, true, Self::Balanced) => Self::Farm,
+            (false, true, Self::Farm) => Self::UltraLight,
+            _ => self,
+        }
+    }
+
+    pub fn settings(self) -> (usize, u32, u32) {
+        match self {
+            Self::UltraLight => (240, 5, 150_000),
+            Self::Farm => (320, 8, 250_000),
+            Self::Balanced => (384, 10, 350_000),
+            Self::Smooth => (480, 20, 800_000),
+            Self::Master => (1080, 60, 6_000_000),
+        }
+    }
+}
 
 struct WorkerGuard;
 
@@ -51,10 +93,16 @@ impl Shared {
 
 pub struct Preview {
     shared: Arc<Shared>,
+    profile: Profile,
 }
 
 impl Preview {
+    #[cfg(test)]
     pub fn start(serial: String, ctx: Context, gpu: bool) -> Self {
+        Self::with_profile(serial, ctx, gpu, Profile::Balanced)
+    }
+
+    pub fn with_profile(serial: String, ctx: Context, gpu: bool, profile: Profile) -> Self {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             frame: Mutex::new(None),
@@ -65,19 +113,38 @@ impl Preview {
         ACTIVE_WORKERS.fetch_add(1, Ordering::Relaxed);
         thread::spawn(move || {
             let _guard = WorkerGuard;
-            if gpu {
-                if run(&serial, &worker, true).is_ok() || worker.stopped() {
-                    return;
+            let mut gpu = gpu;
+            let mut delay = Duration::from_secs(1);
+            while !worker.stopped() {
+                let began = Instant::now();
+                let result = run(&serial, &worker, gpu, profile);
+                if worker.stopped() {
+                    break;
                 }
-                worker.set_status("GPU preview unavailable; switching to CPU…");
-            }
-            if let Err(error) = run(&serial, &worker, false) {
-                if !worker.stopped() {
-                    worker.set_status(format!("Preview: {error}"));
+                if gpu && result.as_ref().is_err_and(|(_, decoder)| *decoder) {
+                    gpu = false;
+                    worker.set_status("GPU preview unavailable; switching to CPU…");
+                    continue;
                 }
+                if began.elapsed() >= Duration::from_secs(20) {
+                    delay = Duration::from_secs(1);
+                }
+                let detail = result
+                    .err()
+                    .map_or_else(|| "Connection ended".into(), |(error, _)| error.to_string());
+                worker.set_status(format!("Reconnecting… {detail}"));
+                let deadline = Instant::now() + delay;
+                while !worker.stopped() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(100));
+                }
+                delay = (delay * 2).min(Duration::from_secs(15));
             }
         });
-        Self { shared }
+        Self { shared, profile }
+    }
+
+    pub fn profile(&self) -> Profile {
+        self.profile
     }
 
     pub fn frame(&self) -> Option<ColorImage> {
@@ -101,8 +168,28 @@ fn adb(serial: &str) -> Command {
     command
 }
 
-fn checked_output(command: &mut Command) -> io::Result<String> {
-    let output = command.output()?;
+fn checked_output(
+    command: &mut Command,
+    timeout: Duration,
+    shared: Option<&Shared>,
+) -> io::Result<String> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        if shared.is_some_and(Shared::stopped) || Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::other("ADB preview command stopped or timed out"));
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    let output = child.wait_with_output()?;
     if !output.status.success() {
         return Err(io::Error::other(
             String::from_utf8_lossy(&output.stderr).trim().to_owned(),
@@ -135,11 +222,12 @@ struct Tunnel<'a> {
 }
 
 impl<'a> Tunnel<'a> {
-    fn open(serial: &'a str, shared: &Shared) -> io::Result<Self> {
+    fn open(serial: &'a str, shared: &Shared, profile: Profile) -> io::Result<Self> {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let scid = format!(
             "{:08x}",
-            (std::process::id().wrapping_mul(65537).wrapping_add(id)) & 0x7fff_ffff
+            // The control tunnel reserves bit 30 for its independent sessions.
+            (std::process::id().wrapping_mul(65537).wrapping_add(id)) & 0x3fff_ffff
         );
         let path = format!("/data/local/tmp/ras-preview-{scid}");
         let mut tunnel = Self {
@@ -157,20 +245,28 @@ impl<'a> Tunnel<'a> {
                 .arg("push")
                 .arg(crate::tool("scrcpy-server"))
                 .arg(&tunnel.jar),
+            Duration::from_secs(10),
+            Some(shared),
         )?;
         if shared.stopped() {
             return Err(io::Error::other("Stopped"));
         }
 
-        let port = checked_output(adb(serial).args([
-            "forward",
-            "tcp:0",
-            &format!("localabstract:scrcpy_{scid}"),
-        ]))?;
+        // Read the allocated port even if cancellation races with adb forward;
+        // Tunnel::drop then knows which forwarding rule to remove.
+        let port = checked_output(
+            adb(serial).args(["forward", "tcp:0", &format!("localabstract:scrcpy_{scid}")]),
+            Duration::from_secs(2),
+            None,
+        )?;
         tunnel.port = Some(port.parse().map_err(io::Error::other)?);
+        if shared.stopped() {
+            return Err(io::Error::other("Stopped"));
+        }
 
+        let (max_size, max_fps, bit_rate) = profile.settings();
         let remote = format!(
-            "echo $$ > {}; CLASSPATH={} exec app_process / com.genymobile.scrcpy.Server {VERSION} scid={scid} tunnel_forward=true video=true audio=false control=false cleanup=false power_on=false raw_stream=true send_dummy_byte=true video_codec=h264 max_size=384 max_fps=10 video_bit_rate=350000",
+            "echo $$ > {}; CLASSPATH={} exec app_process / com.genymobile.scrcpy.Server {VERSION} scid={scid} tunnel_forward=true video=true audio=false control=false cleanup=false power_on=false raw_stream=true send_dummy_byte=true video_codec=h264 max_size={max_size} max_fps={max_fps} video_bit_rate={bit_rate}",
             tunnel.pid_file, tunnel.jar
         );
         let mut server = adb(serial)
@@ -213,9 +309,11 @@ impl<'a> Tunnel<'a> {
 impl Drop for Tunnel<'_> {
     fn drop(&mut self) {
         if let Some(port) = self.port {
-            let _ = adb(self.serial)
-                .args(["forward", "--remove", &format!("tcp:{port}")])
-                .output();
+            let _ = checked_output(
+                adb(self.serial).args(["forward", "--remove", &format!("tcp:{port}")]),
+                Duration::from_secs(2),
+                None,
+            );
         }
         if let Some(server) = self.server.as_mut() {
             let _ = server.kill();
@@ -226,13 +324,22 @@ impl Drop for Tunnel<'_> {
             "pid=$(cat {} 2>/dev/null); case \"$pid\" in ''|*[!0-9]*) ;; *) if tr '\\000' ' ' < /proc/$pid/cmdline 2>/dev/null | grep -Fq 'scid={}'; then kill \"$pid\"; fi ;; esac; rm -f {} {}",
             self.pid_file, self.scid, self.jar, self.pid_file
         );
-        let _ = adb(self.serial).args(["shell", "-T", &cleanup]).output();
+        let _ = checked_output(
+            adb(self.serial).args(["shell", "-T", &cleanup]),
+            Duration::from_secs(2),
+            None,
+        );
     }
 }
 
-fn run(serial: &str, shared: &Arc<Shared>, gpu: bool) -> io::Result<()> {
-    let mut tunnel = Tunnel::open(serial, shared)?;
-    let socket = tunnel.connect(shared)?;
+fn run(
+    serial: &str,
+    shared: &Arc<Shared>,
+    gpu: bool,
+    profile: Profile,
+) -> Result<(), (io::Error, bool)> {
+    let mut tunnel = Tunnel::open(serial, shared, profile).map_err(|error| (error, false))?;
+    let socket = tunnel.connect(shared).map_err(|error| (error, false))?;
     if shared.stopped() {
         return Ok(());
     }
@@ -262,26 +369,27 @@ fn decoder_command(gpu: bool) -> Command {
             "-flags",
             "low_delay",
             "-probesize",
-            "2048",
+            "32",
             "-analyzeduration",
-            "100000",
+            "1",
             "-f",
             "h264",
             "-i",
             "pipe:0",
             "-an",
+            "-noautoscale",
             "-filter_threads",
             "1",
-            "-vf",
-            "scale=216:384:force_original_aspect_ratio=decrease,pad=216:384:(ow-iw)/2:(oh-ih)/2",
             "-fps_mode",
             "passthrough",
             "-pix_fmt",
             "rgb24",
             "-threads",
             "1",
+            "-c:v",
+            "ppm",
             "-f",
-            "rawvideo",
+            "image2pipe",
             "pipe:1",
         ])
         .stdin(Stdio::piped())
@@ -290,11 +398,61 @@ fn decoder_command(gpu: bool) -> Command {
     command
 }
 
-fn decode(socket: TcpStream, shared: &Arc<Shared>, gpu: bool, serial: &str) -> io::Result<()> {
-    let shutdown = socket.try_clone()?;
-    let mut child = decoder_command(gpu).spawn()?;
+// ffmpeg's PPM encoder prefixes each RGB frame with its own dimensions. The
+// encoder can change resolution mid-stream when the Android display rotates.
+fn read_frame(
+    input: &mut impl BufRead,
+    header: &mut String,
+    pixels: &mut Vec<u8>,
+) -> io::Result<[usize; 2]> {
+    fn line(input: &mut impl BufRead, header: &mut String) -> io::Result<()> {
+        header.clear();
+        if input.take(64).read_line(header)? == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "Preview stream ended",
+            ));
+        }
+        if !header.ends_with('\n') {
+            return Err(io::Error::other("Invalid preview frame header"));
+        }
+        Ok(())
+    }
+    line(input, header)?;
+    if header.trim_end() != "P6" {
+        return Err(io::Error::other("Unexpected preview frame encoding"));
+    }
+    line(input, header)?;
+    let mut dimensions = header.split_ascii_whitespace();
+    let mut size = [0; 2];
+    for dimension in &mut size {
+        *dimension = dimensions
+            .next()
+            .and_then(|text| text.parse().ok())
+            .filter(|size| (1..=4096).contains(size))
+            .ok_or_else(|| io::Error::other("Invalid preview frame dimensions"))?;
+    }
+    line(input, header)?;
+    if header.trim_end() != "255" {
+        return Err(io::Error::other("Unexpected preview pixel range"));
+    }
+    pixels.resize(size[0] * size[1] * 3, 0);
+    input.read_exact(pixels)?;
+    Ok(size)
+}
+
+fn decode(
+    socket: TcpStream,
+    shared: &Arc<Shared>,
+    gpu: bool,
+    serial: &str,
+) -> Result<(), (io::Error, bool)> {
+    let shutdown = socket.try_clone().map_err(|error| (error, false))?;
+    let mut child = decoder_command(gpu)
+        .spawn()
+        .map_err(|error| (error, true))?;
     let mut input = child.stdin.take().unwrap();
-    let mut output = child.stdout.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
     let log = Arc::new(Mutex::new(String::new()));
     let logs = capture_log(child.stderr.take().unwrap(), log.clone());
     let feeder = thread::spawn(move || {
@@ -307,19 +465,28 @@ fn decode(socket: TcpStream, shared: &Arc<Shared>, gpu: bool, serial: &str) -> i
     let dir = crate::state::dir(serial);
     let reader = thread::spawn(move || {
         let request = dir.join("preview.request");
-        let mut bytes = vec![0; WIDTH * HEIGHT * 3];
-        while !worker.stopped() && output.read_exact(&mut bytes).is_ok() {
-            *worker.frame.lock().unwrap() = Some(ColorImage::from_rgb([WIDTH, HEIGHT], &bytes));
+        let mut bytes = Vec::new();
+        let mut header = String::new();
+        let mut last_request_check = Instant::now() - Duration::from_secs(1);
+        while !worker.stopped() {
+            let Ok([width, height]) = read_frame(&mut output, &mut header, &mut bytes) else {
+                break;
+            };
+            if !started.swap(true, Ordering::AcqRel) {
+                worker.set_status(if gpu { "Live (GPU)" } else { "Live (CPU)" });
+            }
+            *worker.frame.lock().unwrap() = Some(ColorImage::from_rgb([width, height], &bytes));
             // Publish only a requested fresh frame; never continuously write a device's screen to disk.
-            if request.exists() {
+            if last_request_check.elapsed() >= Duration::from_millis(100) {
+                last_request_check = Instant::now();
                 if let Ok(id) = std::fs::read_to_string(&request) {
                     if let Ok(id) = id.parse::<u64>() {
                         let path = dir.join(format!("shot-{id}.png"));
                         if image::save_buffer(
                             &path,
                             &bytes,
-                            WIDTH as u32,
-                            HEIGHT as u32,
+                            width as u32,
+                            height as u32,
                             image::ColorType::Rgb8,
                         )
                         .is_ok()
@@ -330,17 +497,17 @@ fn decode(socket: TcpStream, shared: &Arc<Shared>, gpu: bool, serial: &str) -> i
                     }
                 }
             }
-            if !started.swap(true, Ordering::Relaxed) {
-                worker.set_status(if gpu { "Live (GPU)" } else { "Live (CPU)" });
-            }
             worker.ctx.request_repaint();
         }
     });
 
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut deadline = Instant::now() + Duration::from_secs(6);
     let result = loop {
         if shared.stopped() {
             break Ok(());
+        }
+        if reader.is_finished() {
+            break Err(io::Error::other("Preview stream ended"));
         }
         match child.try_wait() {
             Ok(Some(_)) => break Err(io::Error::other("Decoder exited")),
@@ -348,7 +515,26 @@ fn decode(socket: TcpStream, shared: &Arc<Shared>, gpu: bool, serial: &str) -> i
             Ok(None) => {}
         }
         if !first_frame.load(Ordering::Relaxed) && Instant::now() >= deadline {
-            break Err(io::Error::other("Decoder did not receive a frame"));
+            // Some devices do not emit frames while asleep. Keep the lease instead
+            // of repeatedly launching encoders, and never wake a phone just to preview it.
+            let asleep = checked_output(
+                adb(serial).args(["shell", "dumpsys power | grep mWakefulness="]),
+                Duration::from_secs(3),
+                Some(shared),
+            )
+            .is_ok_and(|state| state.contains("Asleep") || state.contains("Dozing"));
+            if gpu && !first_frame.load(Ordering::Acquire) {
+                // D3D11 may buffer a static screen. Try the low-delay software decoder once.
+                break Err(io::Error::other("GPU decoder did not produce a frame"));
+            }
+            if asleep {
+                if !first_frame.load(Ordering::Acquire) {
+                    shared.set_status("Screen asleep · use Wake");
+                }
+                deadline = Instant::now() + Duration::from_secs(12);
+            } else {
+                break Err(io::Error::other("Decoder did not receive a frame"));
+            }
         }
         thread::sleep(Duration::from_millis(100));
     };
@@ -361,11 +547,12 @@ fn decode(socket: TcpStream, shared: &Arc<Shared>, gpu: bool, serial: &str) -> i
 
     result.map_err(|error| {
         let message = log.lock().unwrap();
-        if message.is_empty() {
+        let error = if message.is_empty() {
             error
         } else {
             io::Error::other(format!("{error}: {message}"))
-        }
+        };
+        (error, !first_frame.load(Ordering::Relaxed))
     })
 }
 
@@ -383,7 +570,9 @@ mod tests {
             let mut received = false;
             while start.elapsed() < Duration::from_secs(30) {
                 if let Some(image) = preview.frame() {
-                    assert_eq!(image.size, [WIDTH, HEIGHT]);
+                    assert!(
+                        image.size.into_iter().max().unwrap() <= Profile::Balanced.settings().0
+                    );
                     received = true;
                     break;
                 }
@@ -399,15 +588,45 @@ mod tests {
     }
 
     #[test]
-    fn decoder_requests_matching_rgb_dimensions() {
-        let command = decoder_command(false);
-        let args = command
-            .get_args()
-            .map(|arg| arg.to_string_lossy())
-            .collect::<Vec<_>>();
-        assert!(args
-            .iter()
-            .any(|arg| arg.contains(&format!("pad={WIDTH}:{HEIGHT}"))));
-        assert!(args.iter().any(|arg| arg == "rgb24"));
+    fn frame_dimensions_follow_display_rotation() {
+        let mut encoded = &b"P6\n2 1\n255\n12\n456P6\n1 2\n255\nabcdef"[..];
+        let mut header = String::new();
+        let mut pixels = Vec::new();
+        assert_eq!(
+            read_frame(&mut encoded, &mut header, &mut pixels).unwrap(),
+            [2, 1]
+        );
+        assert_eq!(pixels, b"12\n456");
+        assert_eq!(
+            read_frame(&mut encoded, &mut header, &mut pixels).unwrap(),
+            [1, 2]
+        );
+        assert_eq!(pixels, b"abcdef");
+        assert!(read_frame(&mut encoded, &mut header, &mut pixels).is_err());
+    }
+
+    #[test]
+    fn prioritizing_master_reduces_cost_for_other_tiles() {
+        assert_eq!(Profile::Smooth.for_tile(true, true), Profile::Master);
+        assert_eq!(Profile::Smooth.for_tile(false, true), Profile::Balanced);
+        assert_eq!(
+            Profile::UltraLight.for_tile(false, true),
+            Profile::UltraLight
+        );
+        assert_eq!(Profile::Smooth.for_tile(true, false), Profile::Smooth);
+    }
+
+    #[test]
+    fn wall_profiles_set_size_fps_and_bitrate() {
+        assert_eq!(
+            Profile::TILES.map(Profile::settings),
+            [
+                (240, 5, 150_000),
+                (320, 8, 250_000),
+                (384, 10, 350_000),
+                (480, 20, 800_000),
+            ]
+        );
+        assert_eq!(Profile::Master.settings(), (1080, 60, 6_000_000));
     }
 }
