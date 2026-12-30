@@ -36,6 +36,11 @@ pub fn input(serial: &str, script: &str) -> Result<Vec<u8>> {
 }
 fn command(serial: &str, args: &[&str], input: Option<&str>) -> Result<Vec<u8>> {
     let mut c = Command::new(state::tool("adb"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x08000000);
+    }
     if !serial.is_empty() {
         c.args(["-s", serial]);
     }
@@ -104,14 +109,30 @@ fn command(serial: &str, args: &[&str], input: Option<&str>) -> Result<Vec<u8>> 
 fn text(serial: &str, args: &[&str]) -> Result<String> {
     adb(serial, args).map(|b| String::from_utf8_lossy(&b).trim().to_string())
 }
+// ADB mDNS instance names can contain spaces, e.g. "Phone (2)._adb-tls-connect._tcp".
+fn device_fields(line: &str) -> Option<(&str, &str)> {
+    let end = line
+        .find("._adb-tls-connect._tcp")
+        .map(|i| i + "._adb-tls-connect._tcp".len())
+        .or_else(|| line.find(char::is_whitespace))?;
+    Some(line.split_at(end))
+}
+#[test]
+fn wireless_serial_with_spaces() {
+    assert_eq!(
+        device_fields("Phone (2)._adb-tls-connect._tcp device model:A"),
+        Some(("Phone (2)._adb-tls-connect._tcp", " device model:A"))
+    );
+    assert_eq!(device_fields("abc  offline"), Some(("abc", "  offline")));
+}
 fn devices(include_ip: bool) -> Result<Vec<Value>> {
     let list = text("", &["devices", "-l"])?;
     Ok(list
         .lines()
         .skip(1)
         .filter_map(|line| {
-            let mut parts = line.split_whitespace();
-            let id = parts.next()?;
+            let (id, tail) = device_fields(line)?;
+            let mut parts = tail.split_whitespace();
             let status = parts.next()?;
             let model = parts.find_map(|x| x.strip_prefix("model:"));
             let ip = if include_ip && status == "device" {
@@ -338,7 +359,7 @@ fn writes(tool: &str, a: &Value) -> bool {
         _ => false,
     }
 }
-pub(crate) fn check(s: &str) -> Result<()> {
+pub fn check(s: &str) -> Result<()> {
     let d = dir(s);
     if d.join("stopped").exists() || d.join("paused").exists() {
         return Err("Device paused or stopped by operator".into());

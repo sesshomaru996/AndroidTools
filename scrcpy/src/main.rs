@@ -1,22 +1,25 @@
 #![windows_subsystem = "windows"]
 mod actions;
 mod adb;
-mod adb_wire;
+use android_device::{adb_wire, bridge, inspector, state};
 mod build_ui;
+mod bulk;
+mod control;
 mod dashboard;
 #[cfg(debug_assertions)]
 mod demo;
+mod jobs;
+mod macros;
 mod pairing;
 mod pairing_ui;
 mod preview;
-mod state;
 mod theme;
 mod tray;
+mod wall;
 
 use eframe::egui::*;
 use serde::{Deserialize, Serialize};
 use state::tool;
-use theme::{icon, pal, Tone};
 use std::{
     collections::{HashMap, HashSet},
     os::windows::process::CommandExt,
@@ -24,6 +27,7 @@ use std::{
     sync::mpsc,
     time::Duration,
 };
+use theme::{icon, pal, Tone};
 
 const PROFILES: [(&str, u32, u32, u32); 3] = [
     ("Focus", 1920, 60, 8),
@@ -75,6 +79,7 @@ impl Tab {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
+    wall: wall::Preferences,
     profile: usize,
     audio: bool,
     screen_off: bool,
@@ -90,6 +95,7 @@ struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            wall: Default::default(),
             profile: 1,
             audio: false,
             screen_off: false,
@@ -152,16 +158,15 @@ impl Settings {
         std::fs::rename(tmp, p)
     }
 }
-struct Stream {
-    session: preview::Preview,
-    texture: Option<TextureHandle>,
-}
 struct App {
     devices: Vec<adb::Device>,
     rx: mpsc::Receiver<Result<Vec<adb::Device>, String>>,
     selected: HashSet<String>,
     mirrors: HashMap<String, Child>,
-    streams: HashMap<String, Stream>,
+    wall: wall::Wall,
+    jobs: jobs::Jobs,
+    macros: macros::Macros,
+    bulk: bulk::Bulk,
     settings: Settings,
     actions: actions::Actions,
     dashboard: dashboard::Dashboard,
@@ -223,7 +228,10 @@ impl App {
             devices: vec![],
             selected: HashSet::new(),
             mirrors: HashMap::new(),
-            streams: HashMap::new(),
+            wall: Default::default(),
+            jobs: Default::default(),
+            macros: Default::default(),
+            bulk: Default::default(),
             actions: Default::default(),
             dashboard: Default::default(),
             build: Default::default(),
@@ -283,23 +291,18 @@ impl App {
         if !self.mirrors.is_empty() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
-        self.streams.retain(|id, _| {
-            self.grid
-                && self.tab == Tab::Devices
-                && self.selected.contains(id)
-                && !self.mirrors.contains_key(id)
-                && ctx.input(|i| i.viewport().minimized != Some(true))
-        });
+        if !self.grid
+            || self.tab != Tab::Devices
+            || ctx.input(|i| i.viewport().minimized == Some(true))
+        {
+            self.wall.suspend();
+        }
     }
     fn mirror(&mut self, id: &str, record: bool) {
         if self.mirrors.contains_key(id) {
             return;
         }
-        let mut cmd = Command::new(tool("scrcpy"));
-        cmd.args(self.settings.args(id))
-            .env("ADB", tool("adb"))
-            .creation_flags(0x08000000);
-        if record {
+        let path = if record {
             let Some(path) = rfd::FileDialog::new()
                 .set_file_name("capture.mp4")
                 .add_filter("MP4", &["mp4"])
@@ -307,6 +310,18 @@ impl App {
             else {
                 return;
             };
+            Some(path)
+        } else {
+            None
+        };
+        self.spawn_mirror(id, path);
+    }
+    fn spawn_mirror(&mut self, id: &str, path: Option<std::path::PathBuf>) {
+        let mut cmd = Command::new(tool("scrcpy"));
+        cmd.args(self.settings.args(id))
+            .env("ADB", tool("adb"))
+            .creation_flags(0x08000000);
+        if let Some(path) = path {
             cmd.arg("--record").arg(path);
         }
         let folder = state::root();
@@ -318,7 +333,6 @@ impl App {
                 cmd.stderr(Stdio::from(file));
             }
         }
-        self.streams.remove(id);
         match cmd.spawn() {
             Ok(child) => {
                 self.mirrors.insert(id.into(), child);
@@ -367,8 +381,18 @@ impl App {
             ui.spacing_mut().item_spacing.x = 10.;
             for (glyph, count, label, tone) in [
                 (icon::PLUGS_CONNECTED, online, "Online", Tone::Good),
-                (icon::CHECK_SQUARE, self.selected.len(), "Selected", Tone::Good),
-                (icon::SCREENCAST, self.mirrors.len(), "Mirroring", Tone::Good),
+                (
+                    icon::CHECK_SQUARE,
+                    self.selected.len(),
+                    "Selected",
+                    Tone::Good,
+                ),
+                (
+                    icon::SCREENCAST,
+                    self.mirrors.len(),
+                    "Mirroring",
+                    Tone::Good,
+                ),
                 (icon::WARNING, waiting, "Not ready", Tone::Warn),
             ] {
                 let (fg, bg) = if count == 0 { Tone::Neutral } else { tone }.colors(p);
@@ -397,7 +421,41 @@ impl App {
         });
     }
     fn devices_ui(&mut self, ui: &mut Ui) {
-        // Short windows keep the space for the devices themselves.
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.grid, false, "Devices");
+            ui.selectable_value(&mut self.grid, true, "Device Wall");
+            ui.separator();
+            if ui.ctx().screen_rect().width() < 1050. {
+                ui.menu_button(
+                    format!("Actions · {} targets", self.targets().len()),
+                    |ui| {
+                        self.bulk
+                            .toolbar(ui, self.targets().len(), self.jobs.running());
+                    },
+                );
+            } else {
+                self.bulk
+                    .toolbar(ui, self.targets().len(), self.jobs.running());
+            }
+        });
+        if self.grid {
+            if !ui.ctx().input(|i| i.viewport().minimized == Some(true)) {
+                let old = serde_json::to_value((&self.settings.wall, &self.settings.aliases)).ok();
+                self.wall.ui(
+                    ui,
+                    &self.devices,
+                    &mut self.selected,
+                    &mut self.settings.wall,
+                    &mut self.settings.aliases,
+                    self.settings.gpu,
+                    &mut self.macros,
+                );
+                if old != serde_json::to_value((&self.settings.wall, &self.settings.aliases)).ok() {
+                    self.save_wall();
+                }
+            }
+            return;
+        }
         if ui.available_height() > 440. {
             self.stats(ui);
             ui.add_space(4.);
@@ -425,13 +483,6 @@ impl App {
         });
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.;
-            theme::toggle(
-                ui,
-                &mut self.grid,
-                "Live grid",
-                "Preview selected devices. Hidden tiles stop streaming.",
-            );
-            ui.add_space(8.);
             theme::toggle(
                 ui,
                 &mut self.settings.screen_off,
@@ -464,7 +515,8 @@ impl App {
                     d.serial,
                     self.settings
                         .aliases
-                        .get(&d.serial)
+                        .get(&d.identity)
+                        .or_else(|| self.settings.aliases.get(&d.serial))
                         .map(String::as_str)
                         .unwrap_or("")
                 )
@@ -480,7 +532,6 @@ impl App {
                 .map(|d| d.serial.clone())
                 .collect();
         }
-        let mut visible = HashSet::new();
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -503,38 +554,38 @@ impl App {
                     return;
                 }
                 let gap = 12.;
-                let min = if self.grid { 280. } else { 340. };
+                let min = 340.;
                 let cols = ((ui.available_width() + gap) / (min + gap)).floor().max(1.) as usize;
                 let width = (ui.available_width() + gap) / cols as f32 - gap;
                 ui.spacing_mut().item_spacing = vec2(gap, gap);
                 for row in devices.chunks(cols) {
                     ui.horizontal_top(|ui| {
                         for d in row {
-                            ui.push_id(&d.serial, |ui| self.device_card(ui, d, width, &mut visible));
+                            ui.push_id(&d.serial, |ui| self.device_card(ui, d, width));
                         }
                     });
                 }
             });
-        self.streams.retain(|id, _| visible.contains(id));
     }
-    fn device_card(
-        &mut self,
-        ui: &mut Ui,
-        d: &adb::Device,
-        width: f32,
-        visible: &mut HashSet<String>,
-    ) {
+    fn device_card(&mut self, ui: &mut Ui, d: &adb::Device, width: f32) {
         let p = pal(ui);
         let id = &d.serial;
         let online = d.state == "device";
         let mirroring = self.mirrors.contains_key(id);
         let mut checked = self.selected.contains(id);
-        let name = [self.settings.aliases.get(id), Some(&d.model), Some(id)]
-            .into_iter()
-            .flatten()
-            .find(|s| !s.is_empty())
-            .cloned()
-            .unwrap_or_default();
+        let name = [
+            self.settings
+                .aliases
+                .get(&d.identity)
+                .or_else(|| self.settings.aliases.get(id)),
+            Some(&d.model),
+            Some(id),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_default();
         let mut frame = theme::card(ui);
         if checked {
             frame = frame.stroke(Stroke::new(1.5_f32, p.accent));
@@ -596,9 +647,6 @@ impl App {
                     theme::meta(ui, icon::TAG, group);
                 }
             });
-            if self.grid && checked && !mirroring {
-                self.live_tile(ui, id, visible);
-            }
             ui.add_enabled_ui(online, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.add_enabled_ui(!mirroring, |ui| {
@@ -628,36 +676,40 @@ impl App {
             });
         }));
     }
-    fn live_tile(&mut self, ui: &mut Ui, id: &String, visible: &mut HashSet<String>) {
-        let p = pal(ui);
-        let (r, _) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 320.), Sense::hover());
-        if !ui.is_rect_visible(r) || ui.ctx().input(|i| i.viewport().minimized == Some(true)) {
-            theme::muted(ui, "Paused");
-            return;
-        }
-        visible.insert(id.clone());
-        let s = self.streams.entry(id.clone()).or_insert_with(|| Stream {
-            session: preview::Preview::start(id.clone(), ui.ctx().clone(), self.settings.gpu),
-            texture: None,
-        });
-        if let Some(frame) = s.session.frame() {
-            if let Some(t) = &mut s.texture {
-                t.set(frame, TextureOptions::LINEAR)
-            } else {
-                s.texture = Some(ui.ctx().load_texture(id, frame, TextureOptions::LINEAR));
+    fn save_wall(&mut self) {
+        // Preserve uncommitted Preferences edits until the user explicitly saves them.
+        let mut saved = self.saved.clone();
+        saved["wall"] = serde_json::to_value(&self.settings.wall).unwrap_or_default();
+        saved["aliases"] = serde_json::to_value(&self.settings.aliases).unwrap_or_default();
+        if let Ok(settings) = serde_json::from_value::<Settings>(saved.clone()) {
+            match settings.save() {
+                Ok(()) => self.saved = saved,
+                Err(e) => self.notice = format!("Could not save wall: {e}"),
             }
         }
-        ui.painter().rect_filled(r, theme::RADIUS, p.console);
-        if let Some(t) = &s.texture {
-            ui.painter().image(
-                t.id(),
-                Rect::from_center_size(r.center(), vec2(180., 320.)),
-                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                Color32::WHITE,
-            );
-        }
-        theme::meta(ui, icon::BROADCAST, &s.session.status());
+    }
+    fn targets(&self) -> Vec<String> {
+        let ids = if self.grid {
+            self.wall
+                .visible_serials(&self.devices, &self.settings.wall)
+        } else {
+            self.devices.iter().map(|d| d.serial.clone()).collect()
+        };
+        let mut seen = HashSet::new();
+        ids.into_iter()
+            .filter(|id| {
+                self.selected.contains(id)
+                    && self.devices.iter().any(|d| {
+                        d.serial == *id
+                            && d.state == "device"
+                            && seen.insert(if d.identity.is_empty() {
+                                id.clone()
+                            } else {
+                                d.identity.clone()
+                            })
+                    })
+            })
+            .collect()
     }
     fn settings_ui(&mut self, ui: &mut Ui) {
         theme::panel(ui, |ui| {
@@ -742,9 +794,18 @@ impl App {
                         (&mut self.settings.aliases, "Name"),
                         (&mut self.settings.groups, "Group"),
                     ] {
-                        let mut text = map.get(&d.serial).cloned().unwrap_or_default();
+                        let key = if hint == "Name" && !d.identity.is_empty() {
+                            &d.identity
+                        } else {
+                            &d.serial
+                        };
+                        let mut text = map
+                            .get(key)
+                            .or_else(|| map.get(&d.serial))
+                            .cloned()
+                            .unwrap_or_default();
                         if ui.add(theme::input(&mut text, hint, 140.)).changed() {
-                            map.insert(d.serial.clone(), text);
+                            map.insert(key.clone(), text);
                         }
                     }
                 });
@@ -806,8 +867,7 @@ impl App {
         let p = pal(ui);
         let on = self.tab == tab;
         let (glyph, title, _) = tab.info();
-        let (rect, r) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::click());
+        let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::click());
         r.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, on, title));
         if r.clicked() {
             self.tab = tab;
@@ -924,7 +984,7 @@ impl App {
         ui.add_space(8.);
     }
     fn footer(&mut self, ui: &mut Ui) {
-        if self.tab == Tab::Devices {
+        if self.tab == Tab::Devices && !self.grid {
             ui.horizontal_wrapped(|ui| {
                 ui.label(theme::strong(
                     format!("{}  Wireless ADB", icon::WIFI_HIGH),
@@ -942,12 +1002,33 @@ impl App {
                 }
             });
         }
-        theme::meta(ui, icon::INFO, &self.notice);
+        ui.horizontal_wrapped(|ui| {
+            if self.jobs.running() && ui.link("Tasks running").clicked() {
+                self.bulk.page = Some(bulk::Page::Tasks);
+            }
+            self.macros.indicator(ui);
+            theme::meta(ui, icon::INFO, &self.notice);
+        });
+    }
+}
+impl Drop for App {
+    fn drop(&mut self) {
+        self.macros.stop();
+        self.wall.suspend();
+        self.jobs.shutdown();
     }
 }
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.sync(ctx);
+        self.jobs.poll();
+        self.build.sync_deploy(&mut self.jobs);
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.macros.stop();
+        }
+        if self.jobs.running() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         self.build.sync(ctx, self.tab == Tab::Build);
         if self.pairing.open && ctx.input(|i| i.viewport().close_requested()) {
             self.pairing.close();
@@ -956,7 +1037,7 @@ impl eframe::App for App {
             .tray
             .hidden(ctx, self.settings.on_close, &mut self.notice)
         {
-            self.streams.clear();
+            self.wall.suspend();
             return;
         }
         #[cfg(debug_assertions)]
@@ -986,7 +1067,7 @@ impl eframe::App for App {
                 match self.tab {
                     Tab::Devices => self.devices_ui(ui),
                     Tab::Tools => {
-                        let mut ids = self.selected.iter().cloned().collect::<Vec<_>>();
+                        let mut ids = self.targets();
                         ids.sort();
                         ScrollArea::vertical()
                             .id_salt("tools-scroll")
@@ -994,7 +1075,7 @@ impl eframe::App for App {
                             .show(ui, |ui| self.actions.ui(ui, &ids));
                     }
                     Tab::Automation => self.dashboard.ui(ui, &self.devices),
-                    Tab::Build => self.build.ui(ui),
+                    Tab::Build => self.build.ui(ui, &self.targets()),
                     Tab::Preferences => {
                         ScrollArea::vertical()
                             .auto_shrink([false, false])
@@ -1002,6 +1083,21 @@ impl eframe::App for App {
                     }
                 }
             });
+        let targets = self.targets();
+        self.bulk.show(
+            ctx,
+            &self.devices,
+            &targets,
+            &mut self.jobs,
+            &mut self.macros,
+        );
+        if let Some(batch) = self.bulk.record.take() {
+            for (id, path) in batch {
+                if !self.mirrors.contains_key(&id) {
+                    self.spawn_mirror(&id, Some(path));
+                }
+            }
+        }
         self.pairing.show(ctx);
     }
 }
@@ -1009,7 +1105,11 @@ fn main() -> eframe::Result {
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() == Some("__worker") {
         let result = android_tools::jobs::worker(&serde_json::json!({"job":args.next()}));
-        std::process::exit(if result.is_ok_and(|v| v["ok"] != false) { 0 } else { 1 });
+        std::process::exit(if result.is_ok_and(|v| v["ok"] != false) {
+            0
+        } else {
+            1
+        });
     }
     #[cfg(debug_assertions)]
     demo::isolate();
@@ -1031,6 +1131,7 @@ fn main() -> eframe::Result {
         },
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
     );
+    control::shutdown();
     preview::shutdown();
     result
 }

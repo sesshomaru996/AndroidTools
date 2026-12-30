@@ -31,10 +31,29 @@ fn java(a: &Value, name: &str) -> Command {
     }
     cmd
 }
-fn build_tools(a: &Value) -> Option<PathBuf> {
-    let sdk = directory(a, "sdk_dir", "ANDROID_HOME")
-        .or_else(|| env::var_os("ANDROID_SDK_ROOT").map(PathBuf::from))
-        .or_else(|| env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Android/Sdk")))?;
+/// Locate installed Android SDK Build-Tools with AAPT2.
+pub fn sdk_build_tools(sdk: Option<&Path>) -> Option<PathBuf> {
+    if let Some(sdk) = sdk {
+        return build_tools_at(sdk);
+    }
+    let portable = env::var_os("SystemDrive").map(|p| {
+        let mut drive = p;
+        drive.push(r"\Android\Sdk");
+        PathBuf::from(drive)
+    });
+    [
+        env::var_os("ANDROID_HOME").map(PathBuf::from),
+        env::var_os("ANDROID_SDK_ROOT").map(PathBuf::from),
+        env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Android/Sdk")),
+        env::var_os("HOME").map(|p| PathBuf::from(p).join("Android/Sdk")),
+        portable,
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|sdk| build_tools_at(&sdk))
+}
+
+fn build_tools_at(sdk: &Path) -> Option<PathBuf> {
     fs::read_dir(sdk.join("build-tools"))
         .ok()?
         .flatten()
@@ -128,7 +147,8 @@ fn manifest(v: &mut Value, text: &str, bundle: bool) {
     v["permissions"] = json!(permissions);
 }
 fn apk(v: &mut Value, a: &Value, p: &Path) -> Result<(), String> {
-    let bt = build_tools(a).ok_or("Android SDK build-tools unavailable; set ANDROID_HOME")?;
+    let bt = sdk_build_tools(a["sdk_dir"].as_str().map(Path::new))
+        .ok_or("Android SDK build-tools unavailable; set ANDROID_HOME")?;
     let badging = run(Command::new(bt.join("aapt2"))
         .args(["dump", "badging"])
         .arg(p))?;
