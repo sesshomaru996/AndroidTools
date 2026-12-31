@@ -100,7 +100,11 @@ pub fn watch(tx: Sender<Result<Vec<Device>, String>>, ctx: eframe::egui::Context
 }
 
 fn connect() -> io::Result<TcpStream> {
-    let mut stream = match TcpStream::connect(("127.0.0.1", 5037)) {
+    let socket = std::env::var("ADB_SERVER_SOCKET").ok();
+    let host = std::env::var("ANDROID_ADB_SERVER_ADDRESS").ok();
+    let port = std::env::var("ANDROID_ADB_SERVER_PORT").ok();
+    let address = server_address(socket.as_deref(), host.as_deref(), port.as_deref())?;
+    let mut stream = match TcpStream::connect(address) {
         Ok(stream) => stream,
         Err(_) => {
             let output = command().arg("start-server").output()?;
@@ -109,11 +113,43 @@ fn connect() -> io::Result<TcpStream> {
                     String::from_utf8_lossy(&output.stderr).trim().to_owned(),
                 ));
             }
-            TcpStream::connect(("127.0.0.1", 5037))?
+            TcpStream::connect(address)?
         }
     };
     crate::adb_wire::request(&mut stream, "host:track-devices")?;
     Ok(stream)
+}
+
+// Match the TCP endpoint used by adb.exe, including its environment precedence.
+fn server_address<'a>(
+    socket: Option<&'a str>,
+    host: Option<&'a str>,
+    port: Option<&str>,
+) -> io::Result<(&'a str, u16)> {
+    const LOOPBACK: &str = "127.0.0.1";
+    let parse_port = |port: &str| {
+        port.parse::<u16>()
+            .ok()
+            .filter(|port| *port != 0)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid ADB server port"))
+    };
+    let unbracket = |host: &'a str| {
+        host.strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+            .unwrap_or(host)
+    };
+    if let Some(socket) = socket.filter(|socket| !socket.is_empty()) {
+        let address = socket.strip_prefix("tcp:").ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "ADB_SERVER_SOCKET must use TCP")
+        })?;
+        if let Some((host, port)) = address.rsplit_once(':') {
+            return Ok((unbracket(host), parse_port(port)?));
+        }
+        return Ok((LOOPBACK, parse_port(address)?));
+    }
+    let host = host.filter(|host| !host.is_empty()).unwrap_or(LOOPBACK);
+    let port = port.filter(|port| !port.is_empty()).map_or(Ok(5037), parse_port)?;
+    Ok((unbracket(host), port))
 }
 
 fn update_devices(frame: &str, cache: &mut HashMap<String, Device>) -> Vec<Device> {
@@ -183,6 +219,23 @@ fn fill_details(device: &mut Device, output: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_follows_the_adb_servers_tcp_configuration() {
+        assert_eq!(server_address(None, None, None).unwrap(), ("127.0.0.1", 5037));
+        assert_eq!(
+            server_address(None, Some("adb-host"), Some("5038")).unwrap(),
+            ("adb-host", 5038)
+        );
+        assert_eq!(
+            server_address(Some("tcp:5039"), Some("adb-host"), Some("5038")).unwrap(),
+            ("127.0.0.1", 5039)
+        );
+        assert_eq!(
+            server_address(Some("tcp:[::1]:5040"), None, None).unwrap(),
+            ("::1", 5040)
+        );
+    }
 
     #[test]
     fn frames_include_empty_device_lists() {

@@ -658,6 +658,14 @@ impl App {
             let group = self.settings.groups.get(id).filter(|g| !g.is_empty());
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.;
+                let (transport_icon, transport) = if wall::wireless(d) {
+                    (icon::WIFI_HIGH, "Wi-Fi / TCP")
+                } else if id.starts_with("emulator-") {
+                    (icon::ANDROID_LOGO, "Emulator")
+                } else {
+                    (icon::USB, "USB")
+                };
+                theme::meta(ui, transport_icon, transport);
                 if online {
                     theme::meta(ui, icon::ANDROID_LOGO, &format!("Android {}", d.android));
                     if !d.ip.is_empty() {
