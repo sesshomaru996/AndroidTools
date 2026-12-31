@@ -1,5 +1,6 @@
 mod actions;
 mod text;
+mod wifi;
 use crate::{
     adb,
     control::{self, Input},
@@ -16,15 +17,17 @@ pub(super) enum Page {
     Text,
     Gesture,
     Actions,
+    Wifi,
     Capture,
     Macros,
     Tasks,
 }
-const PAGES: [(Page, &str); 7] = [
+const PAGES: [(Page, &str); 8] = [
     (Page::Install, "Install APK"),
     (Page::Text, "Input text"),
     (Page::Gesture, "Tap / swipe"),
     (Page::Actions, "More actions"),
+    (Page::Wifi, "Quick Wi-Fi"),
     (Page::Capture, "Capture"),
     (Page::Macros, "Macros"),
     (Page::Tasks, "Tasks"),
@@ -34,6 +37,7 @@ pub struct Bulk {
     pub(super) page: Option<Page>,
     text: text::Text,
     actions: actions::Actions,
+    wifi: wifi::Wifi,
     gesture: Gesture,
     pictures: Vec<(String, TextureHandle)>,
     pending: Option<mpsc::Receiver<actions::Picture>>,
@@ -258,7 +262,7 @@ impl Bulk {
                     }
                 });
                 ui.separator();
-                if page != Page::Tasks {
+                if !matches!(page, Page::Tasks | Page::Wifi) {
                     ui.collapsing(
                         format!("{} online target(s) · review selection", targets.len()),
                         |ui| {
@@ -277,6 +281,7 @@ impl Bulk {
                     Page::Tasks => jobs.show_monitor(ui),
                     Page::Macros => macros.ui(ui, targets),
                     Page::Capture => self.capture(ui, targets, jobs, macros),
+                    Page::Wifi => queued = self.wifi.ui(ui, devices, jobs),
                     _ => {
                         queued = ui
                             .add_enabled_ui(!targets.is_empty(), |ui| {
@@ -326,6 +331,9 @@ impl Bulk {
                     });
                 }
             });
+        if !open || page != Page::Wifi {
+            self.wifi.clear_password(ctx);
+        }
         self.page = open.then_some(page);
     }
 }

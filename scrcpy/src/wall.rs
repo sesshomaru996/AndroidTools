@@ -122,7 +122,7 @@ fn online(device: &Device) -> bool {
     device.state == "device"
 }
 
-fn wireless(device: &Device) -> bool {
+pub(crate) fn wireless(device: &Device) -> bool {
     device.serial.contains(':') || device.serial.ends_with("._adb-tls-connect._tcp")
 }
 
