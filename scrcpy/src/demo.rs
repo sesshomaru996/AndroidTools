@@ -165,6 +165,9 @@ pub fn step(app: &mut App, ctx: &Context) {
         17 => (Tab::Devices, Mode::Dark, "input-"),
         18 => (Tab::Devices, Mode::Light, "macros-"),
         19 => (Tab::Devices, Mode::Light, "bulk-"),
+        20 => (Tab::Network, Mode::Light, ""),
+        21 => (Tab::Components, Mode::Dark, ""),
+        22 => (Tab::Network, Mode::Dark, ""),
         _ => return ctx.send_viewport_cmd(ViewportCommand::Close),
     };
     if tick == 0 {
@@ -173,7 +176,7 @@ pub fn step(app: &mut App, ctx: &Context) {
         mode.apply(ctx);
         app.tab = tab;
         app.pairing.open = page == 10;
-        app.grid = page >= 16;
+        app.grid = (16..20).contains(&page);
         app.bulk.page = match page {
             17 => Some(crate::bulk::Page::Text),
             18 => Some(crate::bulk::Page::Macros),

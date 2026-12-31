@@ -240,14 +240,24 @@ impl<'a> Tunnel<'a> {
             log: Arc::new(Mutex::new(String::new())),
         };
 
-        checked_output(
-            adb(serial)
-                .arg("push")
-                .arg(crate::tool("scrcpy-server"))
-                .arg(&tunnel.jar),
-            Duration::from_secs(10),
-            Some(shared),
-        )?;
+        let copied = crate::components::scrcpy_copy(serial, &tunnel.jar).is_some_and(|copy| {
+            checked_output(
+                adb(serial).args(["shell", "-T", &copy]),
+                Duration::from_secs(3),
+                Some(shared),
+            )
+            .is_ok()
+        });
+        if !copied && !shared.stopped() {
+            checked_output(
+                adb(serial)
+                    .arg("push")
+                    .arg(crate::tool("scrcpy-server"))
+                    .arg(&tunnel.jar),
+                Duration::from_secs(10),
+                Some(shared),
+            )?;
+        }
         if shared.stopped() {
             return Err(io::Error::other("Stopped"));
         }

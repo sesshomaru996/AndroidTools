@@ -241,7 +241,7 @@ fn app_command(label: &str, package: &str, permission: &str) -> Result<String, S
     })
 }
 
-fn starter_command(package: &str) -> Result<String, String> {
+pub(crate) fn starter_command(package: &str) -> Result<String, String> {
     if !package.contains('.')
         || package.split('.').any(|part| {
             part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')

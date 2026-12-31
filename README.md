@@ -8,9 +8,13 @@ One Windows x64 desktop app for Android project builds, device management, mirro
 
 Keep the `tools` directory beside the executables. See [Device Wall and bulk actions](scrcpy/docs/device-wall.md) for multi-device control, APK installation, macros and Build & Deploy All. [Device manager guide](scrcpy/README.md) covers wireless pairing, mirroring, recording, file/app management, live previews, and the AI dashboard. [Device automation reference](scrcpy/docs/automation.md) covers the 12 device tools and connection settings.
 
+## Network and device setup
+
+Select phones in **Devices**, then open **Components** to check helpers or install the optional AndroidTools Agent. Open **Network → Proxy library** to add endpoints and **Assignments** to apply saved routes to devices or groups. Mirroring, automation and the basic HTTP system setting do not require the APK. See [Network and device setup](docs/network.md) for supported protocols, limits, safety and recovery.
+
 ## Build and install
 
-Use PowerShell 7.2+, Rustup with stable-x86_64-pc-windows-msvc, Visual Studio C++ Build Tools and Windows SDK. For packaging, install FFmpeg on PATH, JDK 17+, and Android SDK platform 34+ and Build Tools for the UI inspector helper. Install the JDK and Android SDK required by target apps as well. Set JAVA_HOME and ANDROID_HOME if necessary. Install the Codex CLI only if using automatic registration.
+Use PowerShell 7.2+, Rustup with stable-x86_64-pc-windows-msvc, Visual Studio C++ Build Tools and Windows SDK. Packaging also requires Git, FFmpeg on PATH, JDK 17+, Android SDK platform 36, Build Tools and NDK 28.2.13676358. Set JAVA_HOME and ANDROID_HOME if necessary. The package script fetches the pinned native VPN source, builds the optional debug Agent and puts it in tools/androidtools-agent.apk. Install the Codex CLI only if using automatic registration.
 
 ```powershell
 cargo test --workspace --locked --release

@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">AndroidTools Agent</string>
+    <string name="authorize_vpn">Authorize VPN</string>
+    <string name="stop_vpn">Stop VPN</string>
+    <string name="control_available">Control available over authorized ADB.</string>
+    <string name="control_unavailable">ADB control unavailable.</string>
+    <string name="vpn_permission_granted">VPN permission: granted</string>
+    <string name="vpn_permission_required">VPN permission: not granted</string>
+    <string name="status_summary">%1$s\n%2$s\nVPN: %3$s</string>
+</resources>
