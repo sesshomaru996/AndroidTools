@@ -257,6 +257,7 @@ struct Route {
 
 #[derive(Default)]
 pub struct Wall {
+    pub(super) open_page: Option<crate::Tab>,
     streams: HashMap<String, Stream>,
     filter: Filter,
     route: Option<Route>,
@@ -458,6 +459,7 @@ impl Wall {
         aliases: &mut HashMap<String, String>,
         gpu: bool,
         macros: &mut macros::Macros,
+        network: &crate::network::Network,
     ) {
         prefs.observe(devices);
         for device in devices {
@@ -700,6 +702,7 @@ impl Wall {
                                     width,
                                     &mut started,
                                     &mut reorder,
+                                    network,
                                 );
                             });
                         }
@@ -783,6 +786,7 @@ impl Wall {
         width: f32,
         started: &mut HashSet<String>,
         reorder: &mut Option<(String, String, bool)>,
+        network: &crate::network::Network,
     ) {
         let stable = prefs.identity(device).to_owned();
         let stable = stable.as_str();
@@ -859,6 +863,15 @@ Click to select; Ctrl to toggle; Shift for range\nDouble-click to enlarge; right
                                 self.enlarged = true;
                             }
                             title_response.context_menu(|ui| {
+                                if online(device) {
+                                    for page in [crate::Tab::Network, crate::Tab::Components] {
+                                        if ui.button(page.info().1).clicked() {
+                                            *selected = HashSet::from([serial.to_owned()]);
+                                            self.open_page = Some(page);
+                                            ui.close_menu();
+                                        }
+                                    }
+                                }
                                 if master && ui.button("Enlarge").clicked() {
                                     self.enlarged=true;
                                 }
@@ -933,6 +946,9 @@ Click to select; Ctrl to toggle; Shift for range\nDouble-click to enlarge; right
                         ui.add(
                             Label::new(RichText::new(facts).small().color(tone.muted)).truncate(),
                         );
+                        if let Some(status) = network.badge(device) {
+                            ui.add(Label::new(RichText::new(&status).small()).truncate()).on_hover_text(status);
+                        }
                         if master && self.enlarged {
                             ui.label("Open in Master mirror");
                         } else {

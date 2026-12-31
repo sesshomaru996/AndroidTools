@@ -1,6 +1,7 @@
 mod management;
 use crate::theme::{self, icon, Tone};
 use eframe::egui::{self, vec2, Align, Button, Label, Layout, RichText, ScrollArea, Ui};
+pub(crate) use management::starter_command as shizuku_starter_command;
 use std::{
     ffi::OsString,
     path::PathBuf,

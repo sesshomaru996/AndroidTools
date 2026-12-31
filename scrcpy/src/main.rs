@@ -1,6 +1,11 @@
 #![windows_subsystem = "windows"]
 mod actions;
 mod adb;
+mod agent_client;
+mod components;
+mod gateway;
+mod network;
+mod proxy_library;
 use android_device::{adb_wire, bridge, inspector, state};
 mod build_ui;
 mod bulk;
@@ -38,6 +43,8 @@ const PROFILES: [(&str, u32, u32, u32); 3] = [
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Tab {
     Devices,
+    Network,
+    Components,
     Tools,
     Build,
     Automation,
@@ -47,6 +54,16 @@ impl Tab {
     /// Icon, title, and what the page is for.
     fn info(self) -> (&'static str, &'static str, &'static str) {
         match self {
+            Self::Network => (
+                icon::WIFI_HIGH,
+                "Network",
+                "Assign routes, verify phone IP and monitor traffic",
+            ),
+            Self::Components => (
+                icon::ANDROID_LOGO,
+                "Components",
+                "Set up and repair helpers on selected devices",
+            ),
             Self::Devices => (
                 icon::DEVICE_MOBILE,
                 "Devices",
@@ -159,6 +176,8 @@ impl Settings {
     }
 }
 struct App {
+    network: network::Network,
+    components: components::Components,
     devices: Vec<adb::Device>,
     rx: mpsc::Receiver<Result<Vec<adb::Device>, String>>,
     selected: HashSet<String>,
@@ -234,6 +253,8 @@ impl App {
             bulk: Default::default(),
             actions: Default::default(),
             dashboard: Default::default(),
+            network: Default::default(),
+            components: Default::default(),
             build: Default::default(),
             tray: tray::Tray::new(cc),
             tab: Tab::Devices,
@@ -449,7 +470,12 @@ impl App {
                     &mut self.settings.aliases,
                     self.settings.gpu,
                     &mut self.macros,
+                    &self.network,
                 );
+                if let Some(page) = self.wall.open_page.take() {
+                    self.tab = page;
+                    self.network.focus_selection();
+                }
                 if old != serde_json::to_value((&self.settings.wall, &self.settings.aliases)).ok() {
                     self.save_wall();
                 }
@@ -646,6 +672,9 @@ impl App {
                 if let Some(group) = group {
                     theme::meta(ui, icon::TAG, group);
                 }
+                if let Some(status) = self.network.badge(d) {
+                    theme::meta(ui, icon::WIFI_HIGH, &status);
+                }
             });
             ui.add_enabled_ui(online, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -666,6 +695,16 @@ impl App {
                         self.selected = HashSet::from([id.clone()]);
                         self.tab = Tab::Tools;
                     }
+                    ui.menu_button("More", |ui| {
+                        for tab in [Tab::Network, Tab::Components] {
+                            if ui.button(tab.info().1).clicked() {
+                                self.selected = HashSet::from([id.clone()]);
+                                self.tab = tab;
+                                self.network.focus_selection();
+                                ui.close_menu();
+                            }
+                        }
+                    });
                 });
                 if mirroring {
                     theme::muted(
@@ -922,7 +961,10 @@ impl App {
         ui.add_space(14.);
         ui.spacing_mut().item_spacing.y = 4.;
         for (group, tabs) in [
-            ("Device", &[Tab::Devices, Tab::Tools][..]),
+            (
+                "Device",
+                &[Tab::Devices, Tab::Tools, Tab::Network, Tab::Components][..],
+            ),
             ("Workspace", &[Tab::Build, Tab::Automation]),
             ("App", &[Tab::Preferences]),
         ] {
@@ -1022,6 +1064,8 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.sync(ctx);
         self.jobs.poll();
+        self.network.tick(ctx, &self.devices);
+        self.components.tick(ctx);
         self.build.sync_deploy(&mut self.jobs);
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.macros.stop();
@@ -1047,7 +1091,15 @@ impl eframe::App for App {
             .resizable(false)
             .exact_width(212.)
             .frame(Frame::new().fill(p.side).inner_margin(14))
-            .show(ctx, |ui| self.sidebar(ui));
+            .show(ctx, |ui| {
+                if ui.available_height() < 500. {
+                    ScrollArea::vertical().show(ui, |ui| {
+                        ui.allocate_ui(vec2(ui.available_width(), 500.), |ui| self.sidebar(ui))
+                    });
+                } else {
+                    self.sidebar(ui);
+                }
+            });
         TopBottomPanel::bottom("status")
             .frame(
                 Frame::new()
@@ -1066,6 +1118,18 @@ impl eframe::App for App {
                 self.header(ui);
                 match self.tab {
                     Tab::Devices => self.devices_ui(ui),
+                    Tab::Network => {
+                        self.network
+                            .ui(ui, &self.devices, &self.targets(), &self.settings.groups)
+                    }
+                    Tab::Components => {
+                        let targets = self.targets();
+                        ScrollArea::vertical()
+                            .id_salt("component-scroll")
+                            .show(ui, |ui| {
+                                self.components.ui(ui, &targets, &mut self.jobs);
+                            });
+                    }
                     Tab::Tools => {
                         let mut ids = self.targets();
                         ids.sort();

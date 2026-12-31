@@ -1,7 +1,7 @@
 mod apk;
 mod ui;
 
-pub use apk::{launch_step, verified_install};
+pub use apk::{launch_step, verified_install, verify_package};
 
 use apk::Installer;
 use std::{

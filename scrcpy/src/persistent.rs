@@ -103,6 +103,13 @@ pub fn snapshot(serial: &str) -> Result<Vec<u8>, String> {
     dump(serial, stream).map_err(|e| format!("Persistent UI read failed: {e}"))
 }
 
+/// Check an already-running service without launching a helper or caching a connection.
+pub fn health(serial: &str) -> io::Result<Vec<u8>> {
+    let mut stream = connect(serial)?;
+    stream.write_all(b"D")?;
+    read_xml(&mut stream)
+}
+
 pub fn stop(serial: &str) -> io::Result<()> {
     drop(cached(serial));
     if let Ok(mut stream) = connect(serial) {

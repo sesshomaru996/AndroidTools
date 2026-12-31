@@ -21,6 +21,8 @@ function Invoke-BoundedTool([string]$File, [string[]]$Arguments, [int]$Seconds) 
 try {
     Invoke-BoundedTool cargo @('build','--workspace','--release','--locked') 900
     Invoke-BoundedTool pwsh @('-NoProfile','-File','scrcpy/scripts/build-inspector.ps1') 180
+    Invoke-BoundedTool pwsh @('-NoProfile','-File','agent/setup-native.ps1') 300
+    Invoke-BoundedTool pwsh @('-NoProfile','-Command','Set-Location agent; & .\gradlew.bat :app:assembleDebug; exit $LASTEXITCODE') 900
 
     $zip = 'target/scrcpy.zip'
     if (!(Test-Path -LiteralPath $zip)) {
@@ -39,6 +41,7 @@ try {
     Copy-Item scrcpy/README.md,scrcpy/docs,scrcpy/skills -Destination $deviceDocs -Recurse -Force
     Copy-Item target/vendor/scrcpy-win64-v5.1/* -Include *.dll,*.exe,*.png,LICENSE.txt,scrcpy-server -Destination $tools -Force
     Copy-Item scrcpy/scripts/webview.mjs,target/ras-inspector.jar -Destination $tools -Force
+    Copy-Item agent/app/build/outputs/apk/debug/app-debug.apk -Destination (Join-Path $tools 'androidtools-agent.apk') -Force
     $ffmpeg = (Get-Command ffmpeg.exe -CommandType Application | Select-Object -First 1).Source
     Copy-Item -LiteralPath $ffmpeg -Destination $tools -Force
     $license = Join-Path (Split-Path (Split-Path $ffmpeg)) LICENSE

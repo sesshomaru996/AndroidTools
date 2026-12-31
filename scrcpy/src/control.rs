@@ -525,14 +525,24 @@ impl<'a> Tunnel<'a> {
             server: None,
             log: Arc::new(Mutex::new(String::new())),
         };
-        bounded_output(
-            adb(serial)
-                .arg("push")
-                .arg(crate::tool("scrcpy-server"))
-                .arg(&tunnel.jar),
-            stop,
-            Duration::from_secs(10),
-        )?;
+        let copied = crate::components::scrcpy_copy(serial, &tunnel.jar).is_some_and(|copy| {
+            bounded_output(
+                adb(serial).args(["shell", "-T", &copy]),
+                stop,
+                Duration::from_secs(3),
+            )
+            .is_ok()
+        });
+        if !copied {
+            bounded_output(
+                adb(serial)
+                    .arg("push")
+                    .arg(crate::tool("scrcpy-server"))
+                    .arg(&tunnel.jar),
+                stop,
+                Duration::from_secs(10),
+            )?;
+        }
         let socket = format!("localabstract:scrcpy_{}", tunnel.scid);
         tunnel.forward_attempted = true;
         let port = bounded_output(
@@ -644,6 +654,14 @@ impl Drop for Tunnel<'_> {
             Duration::from_secs(2),
         );
     }
+}
+
+pub fn probe(serial: &str, stop: &AtomicBool) -> Result<(), String> {
+    let mut tunnel = Tunnel::open(serial, stop).map_err(|error| error.to_string())?;
+    tunnel
+        .connect(stop)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 struct Session<'a> {

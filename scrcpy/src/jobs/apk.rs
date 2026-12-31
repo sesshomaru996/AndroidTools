@@ -184,6 +184,14 @@ fn inspect(path: &Path) -> Result<Metadata, String> {
     parse_badging(&String::from_utf8_lossy(&output.stdout))
 }
 
+pub fn verify_package(path: &Path, expected: &str) -> Result<(), String> {
+    let metadata = inspect(path)?;
+    if metadata.package != expected || metadata.split.is_some() {
+        return Err(format!("Choose a standalone APK for {expected}."));
+    }
+    Ok(())
+}
+
 fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     line.strip_prefix(key)?
         .strip_prefix('\'')?
